@@ -197,3 +197,6 @@ main{max-width:640px;margin:0 auto;padding:4px 16px 16px}
 .resena{margin-top:6px}
 .resena summary{color:var(--accent);font-weight:600;cursor:pointer;font-size:14px}
 .resena .datos,.resena .fotos,.resena .chips{margin-top:8px}
+.quien{margin-bottom:10px}
+.grupo-fila .av{font-size:18px}
+.bloque select{max-width:60%}

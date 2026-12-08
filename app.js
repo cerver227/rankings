@@ -112,7 +112,7 @@ const store = NUBE ? {
   async borrar(it) {
     const { error } = await sb.from('items').delete().eq('id', it.id);
     if (error) throw error;
-    if (!it.grupo) await this.borrarFotos(it.fotos || []); // si es compartida, las fotos las usan los demás
+    if (!esCompartida(it)) await this.borrarFotos(it.fotos || []); // si es compartida, las fotos las usan los demás
   },
   async subirFoto(key, grande, chica) {
     for (const [arch, blob] of [[key + '.jpg', grande], [key + '_t.jpg', chica]]) {
@@ -153,8 +153,8 @@ const store = NUBE ? {
 
 // Deja solo las columnas que existen en la base
 function limpiar(it) {
-  const { id, seccion, titulo, puntaje, fecha, fotos, notas, etiquetas, datos, creado, grupo } = it;
-  const o = { id, seccion, titulo, puntaje, fecha, fotos: fotos || [], notas: notas || '', etiquetas: etiquetas || [], datos: datos || {}, grupo: grupo || null };
+  const { id, seccion, titulo, puntaje, fecha, fotos, notas, etiquetas, datos, creado, grupo, ver } = it;
+  const o = { id, seccion, titulo, puntaje, fecha, fotos: fotos || [], notas: notas || '', etiquetas: etiquetas || [], datos: datos || {}, grupo: grupo || id, ver: ver || 'yo' };
   if (creado) o.creado = creado;
   return o;
 }
@@ -195,19 +195,30 @@ async function prepararFoto(file) {
 const S = {
   items: [], seccion: 'comidas', vista: 'lista', orden: localStorage.getItem('rk.orden2') || 'fecha',
   q: '', modalidad: '', cocina: '', volveria: false,
+  otros: [],         // comidas de amigos que puedo ver
+  quien: 'mias',     // 'mias' o 'amigos'
 };
 const itemsSeccion = () => S.items.filter(i => i.seccion === S.seccion);
+const esMio = it => !it.user_id || it.user_id === USER?.id;
+// Comida que comparte salida con alguien más (se unió a otra o alguien se sumó a la mía)
+const esCompartida = it => (it.grupo && it.grupo !== it.id) || S.otros.some(o => o.grupo === it.grupo);
+// Lo que se ve en la vista Amigos: lo visible de los amigos y lo mío que ven mis grupos
+const itemsAmigos = () => [...S.otros, ...S.items.filter(i => (i.ver && i.ver !== 'yo') || esCompartida(i))].filter(i => i.seccion === S.seccion);
+const enAmigos = () => S.quien === 'amigos';
+const baseLista = () => enAmigos() ? itemsAmigos() : itemsSeccion();
+const deSalida = g => [...S.items, ...S.otros].filter(i => i.grupo === g || i.id === g);
+const quienEs = uidX => uidX === USER?.id || !uidX ? 'Vos' : primerNombre(uidX);
 
 function filtrados() {
   const q = norm(S.q);
-  let l = itemsSeccion().filter(it => {
+  let l = baseLista().filter(it => {
     const d = it.datos || {};
     if (S.modalidad && d.modalidad !== S.modalidad) return false;
     if (S.cocina && norm(d.cocina) !== norm(S.cocina)) return false;
     if (S.volveria && d.volveria !== 'si') return false;
-    if (S.compartidas && !it.grupo) return false;
+    if (S.compartidas && !enAmigos() && !esCompartida(it)) return false;
     if (q) {
-      const txt = norm([it.titulo, d.lugar, d.cocina, d.barrio, d.direccion, it.notas, d.con_quien, (it.etiquetas || []).join(' ')].join(' '));
+      const txt = norm([it.titulo, d.lugar, d.cocina, d.barrio, d.direccion, it.notas, d.con_quien, (it.etiquetas || []).join(' '), enAmigos() ? quienEs(it.user_id) : ''].join(' '));
       if (!q.split(/\s+/).every(p => txt.includes(p))) return false;
     }
     return true;
@@ -223,7 +234,13 @@ function filtrados() {
     caro: (a, b) => nulosAlFinal(a, b, precioP, -1),
     az: (a, b) => (a.titulo || '').localeCompare(b.titulo || '', 'es'),
   }[S.orden];
-  return l.sort(ord);
+  l.sort(ord);
+  if (enAmigos() && S.vista === 'lista') {
+    // Una tarjeta por salida: si fueron varios, se juntan
+    const vistos = new Set();
+    l = l.filter(it => { const g = it.grupo || it.id; if (vistos.has(g)) return false; vistos.add(g); return true; });
+  }
+  return l;
 }
 
 function cocinasUsadas() {
@@ -237,14 +254,16 @@ function render() {
   $('secciones').innerHTML = SECCIONES.map(s => `<button class="sec ${s.id === S.seccion ? 'on' : ''} ${s.activa ? '' : 'pronto'}" data-sec="${s.id}">
     ${s.emoji} ${s.nombre}${s.activa ? '' : ' <small>pronto</small>'}</button>`).join('');
 
+  renderQuien();
   renderPendientes();
 
   // Resumen
-  const todos = itemsSeccion();
+  const todos = baseLista();
   const conNota = todos.filter(i => i.puntaje != null);
   const prom = conNota.length ? conNota.reduce((s, i) => s + i.puntaje, 0) / conNota.length : null;
   const lugares = new Set(todos.map(i => norm(i.datos?.lugar)).filter(Boolean)).size;
-  $('resumen').innerHTML = `<div><b>${todos.length}</b><span>comidas</span></div>
+  const nSal = enAmigos() ? new Set(todos.map(i => i.grupo || i.id)).size : todos.length;
+  $('resumen').innerHTML = `<div><b>${nSal}</b><span>${enAmigos() ? 'salidas' : 'comidas'}</span></div>
     <div><b>${lugares}</b><span>lugares</span></div><div><b>${fmtNota(prom)}</b><span>promedio</span></div>`;
 
   // Filtros
@@ -253,7 +272,7 @@ function render() {
     `<button class="chip ${!S.modalidad ? 'on' : ''}" data-mod="">Todas</button>` +
     MODALIDADES.map(m => `<button class="chip ${S.modalidad === m.id ? 'on' : ''}" data-mod="${m.id}">${m.ico} ${m.txt}</button>`).join('') +
     `<span class="sep"></span><button class="chip ${S.volveria ? 'on' : ''}" data-volv="1">👍 Volvería</button>` +
-    (NUBE ? `<button class="chip ${S.compartidas ? 'on' : ''}" data-comp="1">👥 Compartidas</button>` : '') +
+    (NUBE && !enAmigos() ? `<button class="chip ${S.compartidas ? 'on' : ''}" data-comp="1">👥 Compartidas</button>` : '') +
     (cocinas.length ? `<span class="sep"></span>` + cocinas.map(c => `<button class="chip ${norm(S.cocina) === norm(c) ? 'on' : ''}" data-coc="${esc(c)}">${esc(c)}</button>`).join('') : '');
   $('orden').value = S.orden;
 
@@ -275,9 +294,10 @@ function tarjeta(it) {
     pp != null ? `<b>${fmtPrecio(pp, d.moneda)}</b>${d.personas > 1 ? ' c/u' : ''}` : '',
     d.precio_calidad != null ? `P/C <b>${fmtNota(d.precio_calidad)}</b>` : '',
     d.volveria ? (VOLVERIA.find(v => v.id === d.volveria) || {}).ico : '',
-    it.grupo ? '👥' : '',
+    !enAmigos() && esCompartida(it) ? '👥' : '',
     it.fecha ? fmtFecha(it.fecha) : '',
   ].filter(Boolean);
+  if (enAmigos()) return tarjetaSalida(it);
   const foto = it.fotos?.[0];
   return `<button class="item" data-id="${esc(it.id)}">
     <div class="thumb">${foto ? `<img data-foto="${esc(fotoChica(foto))}" alt="">` : emojiDe(it)}</div>
@@ -290,6 +310,24 @@ function tarjeta(it) {
   </button>`;
 }
 
+// Tarjeta de una salida en la vista Amigos: quiénes fueron y el promedio de todos
+function tarjetaSalida(it) {
+  const todos = deSalida(it.grupo || it.id);
+  const base = todos.find(esMio) || it, d = base.datos || {};
+  const prom = (() => { const v = todos.map(x => x.puntaje).filter(x => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; })();
+  const quienes = todos.map(x => `${esc(quienEs(x.user_id))} <b>${fmtNota(x.puntaje)}</b>`);
+  const foto = todos.find(x => x.fotos?.length)?.fotos[0];
+  return `<button class="item" data-salida="${esc(it.grupo || it.id)}">
+    <div class="thumb">${foto ? `<img data-foto="${esc(fotoChica(foto))}" alt="">` : emojiDe(base)}</div>
+    <div class="item-txt">
+      <div class="item-t">${esc(base.titulo || 'Sin nombre')}</div>
+      <div class="item-s">${esc([d.lugar, d.barrio].filter(Boolean).join(' · ') || d.cocina || '')}</div>
+      <div class="tags">${quienes.map(t => `<span>${t}</span>`).join('')}${base.fecha ? `<span>${fmtFecha(base.fecha)}</span>` : ''}</div>
+    </div>
+    <span class="nota ${claseNota(prom)}">${fmtNota(prom)}</span>
+  </button>`;
+}
+
 function vacio(icono, texto) { return `<div class="vacio"><span class="big">${icono}</span>${texto}</div>`; }
 
 function renderLista() {
@@ -297,6 +335,7 @@ function renderLista() {
   if (!sec.activa) { $('v-lista').innerHTML = vacio(sec.emoji, `La sección ${sec.nombre} viene después.<br>Por ahora, a puntuar comidas.`); return; }
   const l = filtrados();
   $('v-lista').innerHTML = l.length ? `<div class="lista">${l.map(tarjeta).join('')}</div>`
+    : enAmigos() ? vacio('👥', AM.equipos.length ? 'Todavía no hay nada visible en tus grupos.<br>Las comidas que tus amigos dejen visibles aparecen acá.' : 'Todavía no estás en ningún grupo.<br>Armá uno en el menú ⋯ → 👥 Grupos.')
     : itemsSeccion().length ? vacio('🔍', 'Nada coincide con esa búsqueda o filtro.')
     : vacio('🍽️', 'Todavía no puntuaste ninguna comida.<br>Tocá <b>＋</b> para agregar la primera.');
   hidratarFotos($('v-lista'));
@@ -342,7 +381,8 @@ function renderLugares() {
       <div class="item-txt">
         <div class="item-t">${esc(L.nombre)}</div>
         <div class="item-s">${esc([L.cocina, L.barrio].filter(Boolean).join(' · '))}</div>
-        <div class="tags"><span><b>${L.items.length}</b> ${L.items.length === 1 ? 'comida' : 'comidas'}</span>
+        <div class="tags"><span><b>${L.items.length}</b> ${L.items.length === 1 ? (enAmigos() ? 'reseña' : 'comida') : (enAmigos() ? 'reseñas' : 'comidas')}</span>
+          ${enAmigos() ? `<span>👥 ${esc([...new Set(L.items.map(i => quienEs(i.user_id)))].join(', '))}</span>` : ''}
           ${L.precio != null ? `<span>~<b>${fmtPrecio(L.precio, L.moneda)}</b></span>` : ''}
           ${L.pc != null ? `<span>P/C <b>${fmtNota(L.pc)}</b></span>` : ''}
           ${L.conviene ? `<span>Conviene: ${esc(txtDe(CONVIENE, L.conviene).toLowerCase())}</span>` : ''}</div>
@@ -433,7 +473,8 @@ function verItem(id) {
     <div class="hoja-top"><button class="link" data-acc="cerrar">Cerrar</button><h2></h2><button class="link" data-acc="editar" data-id="${esc(it.id)}">Editar</button></div>
     ${fotos.length ? `<div class="carrusel ${fotos.length > 1 ? 'varias' : ''}">${fotos.map(k => `<img data-foto="${esc(fotoGrande(k))}" data-zoom="1" alt="">`).join('')}</div>` : ''}
     <div class="det-cab"><div style="flex:1;min-width:0"><h2>${esc(it.titulo)}</h2>
-      <div class="muted">${esc([d.lugar, d.barrio].filter(Boolean).join(' · '))}</div></div>
+      <div class="muted">${esc([d.lugar, d.barrio].filter(Boolean).join(' · '))}</div>
+      ${NUBE && AM.equipos.length ? `<div class="small muted">${esc(txtVer(it.ver))}</div>` : ''}</div>
       <span class="nota ${claseNota(it.puntaje)}">${fmtNota(it.puntaje)}</span></div>
     <div class="bloque"><div class="datos">${datos.map(([k, v]) => `<div><span>${k}</span><b>${esc(v)}</b></div>`).join('')}</div></div>
     ${it.notas ? `<div class="bloque"><h3>Notas</h3><div class="notas-txt">${esc(it.notas)}</div></div>` : ''}
@@ -459,7 +500,7 @@ function verItem(id) {
 }
 
 function verLugar(clave) {
-  const L2 = agruparLugares(itemsSeccion()).find(l => norm(l.nombre) === clave); if (!L2) return;
+  const L2 = agruparLugares(baseLista()).find(l => norm(l.nombre) === clave); if (!L2) return;
   const maps = linkMaps({ ...L2, lugar: L2.nombre });
   abrirHoja(`
     <div class="hoja-top"><button class="link" data-acc="cerrar">Cerrar</button><h2></h2><span style="width:50px"></span></div>
@@ -467,7 +508,8 @@ function verLugar(clave) {
       <div class="muted">${esc([L2.cocina, L2.barrio].filter(Boolean).join(' · '))}</div></div>
       <span class="nota ${claseNota(L2.puntaje)}">${fmtNota(L2.puntaje)}</span></div>
     <div class="bloque"><div class="datos">
-      <div><span>Comidas puntuadas</span><b>${L2.items.length}</b></div>
+      <div><span>${enAmigos() ? 'Reseñas' : 'Comidas puntuadas'}</span><b>${L2.items.length}</b></div>
+      ${enAmigos() ? `<div><span>Fueron</span><b>${esc([...new Set(L2.items.map(i => quienEs(i.user_id)))].join(', '))}</b></div>` : ''}
       <div><span>Precio promedio</span><b>${L2.precio != null ? fmtPrecio(L2.precio, L2.moneda) : '–'}</b></div>
       <div><span>Precio / calidad</span><b>${fmtNota(L2.pc)}</b></div>
       <div><span>Conviene</span><b>${esc(txtDe(CONVIENE, L2.conviene) || '–')}</b></div>
@@ -476,9 +518,20 @@ function verLugar(clave) {
     </div>${L2.direccion ? `<div class="small muted" style="margin-top:10px">${esc(L2.direccion)}</div>` : ''}
     ${maps ? `<div class="btns" style="margin-top:10px"><a class="btn" href="${esc(maps)}" target="_blank" rel="noopener">🗺️ Ver en Maps</a>
       ${L2.lat != null ? `<a class="btn" href="${esc(linkComoLlegar(L2))}" target="_blank" rel="noopener">🧭 Cómo llegar</a>` : ''}</div>` : ''}</div>
-    <div class="lista">${[...L2.items].sort((a, b) => (b.puntaje ?? -1) - (a.puntaje ?? -1)).map(tarjeta).join('')}</div>
+    <div class="lista">${[...L2.items].sort((a, b) => (b.puntaje ?? -1) - (a.puntaje ?? -1)).map(i => esMio(i) && !enAmigos() ? tarjeta(i) : tarjetaResena(i)).join('')}</div>
     <div class="btns" style="margin-top:12px"><button class="btn" data-acc="otra" data-id="${esc(L2.items[0].id)}">➕ Otra comida acá</button></div>`);
   hidratarFotos($('hoja-in'));
+}
+
+// Una reseña suelta (de cualquiera) que abre su salida
+function tarjetaResena(it) {
+  const d = it.datos || {}, foto = it.fotos?.[0];
+  return `<button class="item" data-salida="${esc(it.grupo || it.id)}">
+    <div class="thumb">${foto ? `<img data-foto="${esc(fotoChica(foto))}" alt="">` : emojiDe(it)}</div>
+    <div class="item-txt"><div class="item-t">${esc(it.titulo || 'Sin nombre')}</div>
+      <div class="item-s">${esc(quienEs(it.user_id))}${it.fecha ? ' · ' + fmtFecha(it.fecha) : ''}</div>
+      <div class="tags">${d.precio_calidad != null ? `<span>P/C <b>${fmtNota(d.precio_calidad)}</b></span>` : ''}${d.volveria ? `<span>${(VOLVERIA.find(v => v.id === d.volveria) || {}).ico}</span>` : ''}</div></div>
+    <span class="nota ${claseNota(it.puntaje)}">${fmtNota(it.puntaje)}</span></button>`;
 }
 
 async function borrarItem(id) {
@@ -518,6 +571,7 @@ function nuevoItem(base) {
 
 function abrirForm(it, esNuevo) {
   F = { it: structuredClone(it), esNuevo, nuevas: [], quitadas: [], geoRes: [] };
+  if (NUBE && !F.it.ver) F.it.ver = esNuevo ? verDefecto() : 'yo';
   iaReiniciar();
   dibujarForm();
 }
@@ -795,6 +849,10 @@ function dibujarForm() {
       <label class="lbl" for="f-notas">Notas</label>
       <textarea id="f-notas" placeholder="Lo que quieras recordar: qué pedir, qué evitar, detalles…">${esc(it.notas || '')}</textarea>
     </div>
+
+    ${NUBE && AM.equipos.length ? `<div class="bloque"><h3>¿Quién la ve?</h3>
+      <div class="chips">${[['grupos', '👥 Mis grupos'], ...(AM.equipos.length > 1 ? AM.equipos.map(g => ['g:' + g.id, '👥 ' + g.nombre]) : []), ['yo', '🔒 Solo yo']]
+        .map(([v, t]) => `<button type="button" class="chip ${(it.ver || 'yo') === v ? 'on' : ''}" data-ver="${esc(v)}">${esc(t)}</button>`).join('')}</div></div>` : ''}
 
     <button class="btn-primary" data-acc="guardar">Guardar</button>`);
   dibujarFotosForm();
@@ -1169,9 +1227,10 @@ document.addEventListener('click', async e => {
   if (ds.mod !== undefined) { S.modalidad = ds.mod; render(); return; }
   if (ds.volv) { S.volveria = !S.volveria; render(); return; }
   if (ds.comp) { S.compartidas = !S.compartidas; render(); return; }
+  if (ds.quien) { S.quien = ds.quien; render(); return; }
   if (ds.coc !== undefined) { S.cocina = norm(S.cocina) === norm(ds.coc) ? '' : ds.coc; render(); return; }
   if (ds.zoom) { $('visor-img').src = t.src; $('visor').classList.remove('hidden'); return; }
-  if (t.classList.contains('pop-btn')) { e.preventDefault(); if (ds.lugar) verLugar(ds.lugar); else verItem(ds.id); return; }
+  if (t.classList.contains('pop-btn')) { e.preventDefault(); if (ds.lugar) verLugar(ds.lugar); else if (S.items.some(i => i.id === ds.id)) verItem(ds.id); else { const o = S.otros.find(i => i.id === ds.id); if (o) verSalida(o.grupo || o.id); } return; }
 
   // Dentro del formulario
   if (F && t.closest('#hoja')) {
@@ -1218,9 +1277,14 @@ document.addEventListener('click', async e => {
     case 'compartir-ok': compartirCon(ds.id); break;
     case 'pend': puntuarCompartido(+ds.c); break;
     case 'pend-no': if (confirm('¿Descartar esta comida compartida?')) responderCompartido(+ds.c, 'descartado'); break;
-    case 'otra': { const it = S.items.find(i => i.id === ds.id); cerrarHoja(); abrirForm(nuevoItem(it), true); break; }
+    case 'otra': { const it = S.items.find(i => i.id === ds.id) || S.otros.find(i => i.id === ds.id); cerrarHoja(); abrirForm(nuevoItem(it), true); break; }
+    case 'sumar': sumarResena(ds.g); break;
+    case 'ver-mia': verItem(ds.id); break;
+    case 'gr-crear': case 'gr-sumar': case 'gr-sacar': case 'gr-salir': case 'gr-def': case 'gr-abrir': grupoAccion(ds.acc, ds); break;
   }
-  if (ds.id && t.classList.contains('item')) { if (F) return; verItem(ds.id); }
+  if (ds.ver !== undefined && F) { F.it.ver = ds.ver; t.parentElement.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c === t)); return; }
+  if (ds.salida && t.classList.contains('item')) { if (F) return; verSalida(ds.salida); return; }
+  if (ds.id && t.classList.contains('item')) { if (F) return; if (S.items.some(i => i.id === ds.id)) verItem(ds.id); else { const o = S.otros.find(i => i.id === ds.id); if (o) verSalida(o.grupo || o.id); } }
   if (ds.lugar && t.classList.contains('item')) verLugar(ds.lugar);
 });
 
@@ -1316,6 +1380,7 @@ $('btn-menu').onclick = e => {
   const m = $('menu');
   if (!m.classList.contains('hidden')) { m.classList.add('hidden'); return; }
   m.innerHTML = `<div class="info">${NUBE ? esc(USER?.email || '') : 'Modo local: los datos quedan solo en este navegador'}</div>
+    ${NUBE ? `<button data-m="grupos">👥 Grupos y privacidad</button>` : ''}
     <button data-m="casa">🏠 Mi casa${miCasa() ? ' <span class="small muted">(' + esc(miCasa().texto) + ')</span>' : ''}</button>
     <button data-m="csv">📄 Exportar planilla (CSV)</button>
     <button data-m="json">💾 Descargar copia de seguridad</button>
@@ -1328,7 +1393,7 @@ document.addEventListener('click', e => {
   const b = e.target.closest('#menu button');
   if (!e.target.closest('#menu') || b) m.classList.add('hidden');
   if (!b) return;
-  ({ casa: configurarCasa, csv: exportarCSV, json: exportarJSON, recargar: cargar, salir })[b.dataset.m]?.();
+  ({ grupos: verGrupos, casa: configurarCasa, csv: exportarCSV, json: exportarJSON, recargar: cargar, salir })[b.dataset.m]?.();
 });
 
 function descargar(nombre, texto, tipo) {
@@ -1356,7 +1421,7 @@ function exportarJSON() {
 // =====================================================================
 //  Amigos y comidas compartidas (solo en la nube)
 // =====================================================================
-const AM = { perfiles: [], pendientes: [] };
+const AM = { perfiles: [], pendientes: [], equipos: [] };
 const nombreDe = uidX => { const p = AM.perfiles.find(x => x.user_id === uidX); return p ? (p.nombre || p.email.split('@')[0]) : 'Alguien'; };
 const primerNombre = uidX => nombreDe(uidX).split(' ')[0];
 
@@ -1366,15 +1431,157 @@ async function actualizarPerfil() {
 }
 
 async function cargarAmigos() {
-  const { data: perfiles } = await sb.from('perfiles').select('user_id,email,nombre,avatar');
+  const [{ data: perfiles }, { data: grupos }, { data: miembros }] = await Promise.all([
+    sb.from('perfiles').select('user_id,email,nombre,avatar'),
+    sb.from('grupos_amigos').select('id,nombre,creado_por').order('creado'),
+    sb.from('grupo_miembros').select('grupo_id,user_id'),
+  ]);
   AM.perfiles = perfiles || [];
+  AM.equipos = (grupos || []).map(g => ({ ...g, miembros: (miembros || []).filter(m => m.grupo_id === g.id).map(m => m.user_id) }))
+    .filter(g => g.miembros.includes(USER.id));
+  // Comidas de otros que puedo ver (las de mis grupos y las salidas compartidas)
+  const otros = [];
+  for (let desde = 0; ; desde += 1000) {
+    const { data, error } = await sb.from('items').select('*').neq('user_id', USER.id).eq('borrado', false).range(desde, desde + 999);
+    if (error) break;
+    otros.push(...data);
+    if (data.length < 1000) break;
+  }
+  S.otros = otros;
   const { data: comps } = await sb.from('compartidos').select('*').eq('para', USER.id).eq('estado', 'pendiente').order('creado', { ascending: false });
   AM.pendientes = [];
   if (comps?.length) {
     const { data: its } = await sb.from('items').select('*').in('id', comps.map(c => c.item_id));
     AM.pendientes = comps.map(c => ({ c, it: (its || []).find(i => i.id === c.item_id) })).filter(x => x.it);
   }
-  renderPendientes();
+  render();
+}
+
+// ---------- Mías / Amigos ----------
+function renderQuien() {
+  let box = $('quien');
+  if (!box) { box = document.createElement('div'); box.id = 'quien'; $('resumen').before(box); }
+  const hay = NUBE && S.seccion === 'comidas' && (AM.equipos.length || S.otros.length);
+  if (!hay && enAmigos()) S.quien = 'mias';
+  box.innerHTML = hay ? `<div class="vistas quien"><button class="${!enAmigos() ? 'on' : ''}" data-quien="mias">🙋 Mías</button>
+    <button class="${enAmigos() ? 'on' : ''}" data-quien="amigos">👥 Amigos</button></div>` : '';
+}
+
+// Detalle de una salida: lo que puso cada uno
+function filaResena(o) {
+  const yo = esMio(o);
+  return `<div class="grupo-fila"><span class="nota chica ${claseNota(o.puntaje)}">${fmtNota(o.puntaje)}</span>
+    <div><b>${esc(quienEs(o.user_id))}</b> · ${esc(o.titulo)}${o.datos?.precio_calidad != null ? ` · P/C ${fmtNota(o.datos.precio_calidad)}` : ''}
+    ${o.notas ? `<div class="small muted">${esc(o.notas)}</div>` : ''}
+    ${yo ? `<button class="link small" data-acc="ver-mia" data-id="${esc(o.id)}">Ver / editar la mía</button>` : `<details class="resena"><summary>Ver todo lo que puso</summary>
+      ${(o.fotos || []).length ? `<div class="fotos">${o.fotos.map(k => `<div class="foto"><img data-foto="${esc(fotoChica(k))}" alt=""></div>`).join('')}</div>` : ''}
+      <div class="datos">${datosDe(o).filter(([k]) => k !== 'Precio / calidad').map(([k, v]) => `<div><span>${k}</span><b>${esc(v)}</b></div>`).join('')}</div>
+      ${o.etiquetas?.length ? `<div class="chips">${o.etiquetas.map(t => `<span class="chip">${esc(t)}</span>`).join('')}</div>` : ''}
+    </details>`}</div></div>`;
+}
+function verSalida(g) {
+  const todos = deSalida(g); if (!todos.length) return;
+  const mia = todos.find(esMio);
+  const base = mia || todos[0], d = base.datos || {};
+  const v = todos.map(x => x.puntaje).filter(x => x != null), prom = v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
+  const fotos = [...new Set(todos.flatMap(x => x.fotos || []))];
+  const maps = linkMaps(d);
+  abrirHoja(`
+    <div class="hoja-top"><button class="link" data-acc="cerrar">Cerrar</button><h2></h2><span style="width:50px"></span></div>
+    ${fotos.length ? `<div class="carrusel ${fotos.length > 1 ? 'varias' : ''}">${fotos.map(k => `<img data-foto="${esc(fotoGrande(k))}" data-zoom="1" alt="">`).join('')}</div>` : ''}
+    <div class="det-cab"><div style="flex:1;min-width:0"><h2>${esc(base.titulo)}</h2>
+      <div class="muted">${esc([d.lugar, d.barrio, base.fecha ? fmtFecha(base.fecha) : ''].filter(Boolean).join(' · '))}</div></div>
+      <span class="nota ${claseNota(prom)}">${fmtNota(prom)}</span></div>
+    <div class="bloque"><h3>👥 Notas de todos</h3>${todos.map(filaResena).join('')}</div>
+    ${(d.direccion || maps) ? `<div class="bloque"><h3>Ubicación</h3>${d.direccion ? `<div>${esc(d.direccion)}</div>` : ''}
+      ${maps ? `<div class="btns" style="margin-top:10px"><a class="btn" href="${esc(maps)}" target="_blank" rel="noopener">🗺️ Ver en Maps</a></div>` : ''}</div>` : ''}
+    ${mia ? '' : `<div class="small muted" style="margin:4px 4px 10px">¿Fuiste vos también? Sumá tu reseña: se junta con las de los demás.</div>
+      <div class="btns"><button class="btn primario" data-acc="sumar" data-g="${esc(g)}">➕ Sumar mi reseña</button></div>`}`);
+  hidratarFotos($('hoja-in'));
+}
+
+// Sumarse a una salida de un amigo: tu propia reseña con el lugar, la fecha y las fotos
+function sumarResena(g) {
+  const o = deSalida(g).find(x => !esMio(x)); if (!o) return;
+  const d = o.datos || {};
+  const it = nuevoItem(o);
+  it.fecha = o.fecha || hoyISO();
+  it.fotos = [...(o.fotos || [])];
+  it.grupo = o.grupo || o.id;
+  Object.assign(it.datos, { modalidad: d.modalidad || 'lugar', app: d.app || null, moneda: d.moneda || 'ARS', con_quien: primerNombre(o.user_id) });
+  cerrarHoja();
+  abrirForm(it, true);
+  toast(`Contá cómo te pareció a vos. Lo de ${primerNombre(o.user_id)} no se toca.`, 3500);
+}
+
+// ---------- Grupos ----------
+function verDefecto() { return USER?.user_metadata?.ver_def || localStorage.getItem('rk.verDef') || 'grupos'; }
+async function guardarVerDefecto(v) {
+  try { localStorage.setItem('rk.verDef', v); } catch (e) {}
+  const { data } = await sb.auth.updateUser({ data: { ver_def: v } });
+  if (data?.user) USER = data.user;
+}
+function txtVer(v) {
+  if (!v || v === 'yo') return '🔒 Solo yo';
+  if (v === 'grupos') return '👥 Mis grupos';
+  const g = AM.equipos.find(x => 'g:' + x.id === v);
+  return '👥 ' + (g ? g.nombre : 'Un grupo');
+}
+function verGrupos() {
+  const def = verDefecto();
+  const privadas = S.items.filter(i => !i.ver || i.ver === 'yo').length;
+  abrirHoja(`<div class="hoja-top"><button class="link" data-acc="cerrar">Cerrar</button><h2>Grupos</h2><span style="width:50px"></span></div>
+    ${AM.equipos.map(g => {
+      const fuera = AM.perfiles.filter(p => !g.miembros.includes(p.user_id));
+      return `<div class="bloque"><h3>👥 ${esc(g.nombre)}</h3>
+        ${g.miembros.map(u => `<div class="grupo-fila"><span class="av">👤</span><div>${esc(u === USER.id ? 'Vos' : nombreDe(u))}</div>
+          ${g.creado_por === USER.id && u !== USER.id ? `<button class="link small" data-acc="gr-sacar" data-g="${g.id}" data-u="${u}">Sacar</button>` : ''}</div>`).join('')}
+        <div class="btns" style="margin-top:8px">
+          ${fuera.length ? `<select id="gr-sumar-${g.id}"><option value="">Sumar a alguien…</option>${fuera.map(p => `<option value="${esc(p.user_id)}">${esc(p.nombre || p.email)}</option>`).join('')}</select>
+            <button class="btn chico" data-acc="gr-sumar" data-g="${g.id}">Sumar</button>` : `<span class="small muted">Para sumar a alguien más, primero tiene que entrar a la app una vez.</span>`}
+          <button class="link small" data-acc="gr-salir" data-g="${g.id}">Salir del grupo</button></div></div>`;
+    }).join('')}
+    <div class="btns"><button class="btn primario" data-acc="gr-crear">＋ Crear grupo</button></div>
+    <div class="bloque" style="margin-top:12px"><h3>Privacidad</h3>
+      <div class="small muted" style="margin-bottom:8px">Las comidas nuevas vienen marcadas así (en cada una lo podés cambiar):</div>
+      <div class="chips"><button class="chip ${def === 'grupos' ? 'on' : ''}" data-acc="gr-def" data-v="grupos">👥 Mis grupos</button>
+        <button class="chip ${def === 'yo' ? 'on' : ''}" data-acc="gr-def" data-v="yo">🔒 Solo yo</button></div>
+      ${privadas ? `<div class="small muted" style="margin:12px 0 6px">Tenés ${privadas} ${privadas === 1 ? 'comida privada' : 'comidas privadas'} (las de antes de los grupos).</div>
+        <button class="btn" data-acc="gr-abrir">👥 Mostrar todas mis comidas a mis grupos</button>` : ''}
+    </div>`);
+}
+async function grupoAccion(acc, ds) {
+  try {
+    if (acc === 'gr-crear') {
+      const nombre = prompt('Nombre del grupo (ej: Amigos, Familia):', ''); if (!nombre?.trim()) return;
+      const { data: g, error } = await sb.from('grupos_amigos').insert({ nombre: nombre.trim() }).select().single();
+      if (error) throw error;
+      const r = await sb.from('grupo_miembros').insert({ grupo_id: g.id, user_id: USER.id }); if (r.error) throw r.error;
+      toast('Grupo creado. Sumá a tus amigos.');
+    }
+    if (acc === 'gr-sumar') {
+      const u = $('gr-sumar-' + ds.g)?.value; if (!u) { toast('Elegí a quién sumar'); return; }
+      const { error } = await sb.from('grupo_miembros').insert({ grupo_id: ds.g, user_id: u }); if (error) throw error;
+      toast(`${primerNombre(u)} ya está en el grupo`);
+    }
+    if (acc === 'gr-sacar') {
+      if (!confirm(`¿Sacar a ${primerNombre(ds.u)} del grupo?`)) return;
+      const { error } = await sb.from('grupo_miembros').delete().eq('grupo_id', ds.g).eq('user_id', ds.u); if (error) throw error;
+    }
+    if (acc === 'gr-salir') {
+      if (!confirm('¿Salir de este grupo? Dejás de ver lo de ellos y ellos lo tuyo.')) return;
+      const { error } = await sb.from('grupo_miembros').delete().eq('grupo_id', ds.g).eq('user_id', USER.id); if (error) throw error;
+    }
+    if (acc === 'gr-def') { await guardarVerDefecto(ds.v); toast(ds.v === 'yo' ? 'Las nuevas vienen privadas' : 'Las nuevas las ven tus grupos'); }
+    if (acc === 'gr-abrir') {
+      if (!confirm('Tus comidas privadas pasan a verse en tus grupos. ¿Seguimos?')) return;
+      const { error } = await sb.from('items').update({ ver: 'grupos' }).eq('user_id', USER.id).eq('ver', 'yo'); if (error) throw error;
+      S.items.forEach(i => { if (!i.ver || i.ver === 'yo') i.ver = 'grupos'; });
+      toast('Listo: tus grupos ya ven tus comidas');
+    }
+    await cargarAmigos();
+    verGrupos();
+  } catch (e) { toast('No se pudo: ' + (e.message || e), 4000); }
 }
 
 function renderPendientes() {
@@ -1435,25 +1642,16 @@ async function compartirCon(id) {
 
 // En el detalle: lo que puntuaron los demás de la misma comida y quién falta
 async function mostrarGrupo(it) {
-  const box = $('det-grupo'); if (!box || !it.grupo) return;
+  const box = $('det-grupo'); if (!box || !NUBE) return;
   try {
-    const [{ data: otros }, { data: comps }] = await Promise.all([
-      sb.from('items').select('id,user_id,titulo,puntaje,notas,datos,fecha,fotos,etiquetas').eq('grupo', it.grupo).neq('user_id', USER.id).eq('borrado', false),
-      sb.from('compartidos').select('para,estado').eq('item_id', it.id).eq('de', USER.id),
-    ]);
+    const { data: comps } = await sb.from('compartidos').select('para,estado').eq('item_id', it.id).eq('de', USER.id);
     if (!$('det-grupo')) return;
+    const otros = S.otros.filter(o => o.grupo === it.grupo);
     const faltan = (comps || []).filter(c => c.estado === 'pendiente').map(c => primerNombre(c.para));
-    if (!otros?.length && !faltan.length) return;
+    if (!otros.length && !faltan.length) return;
     box.innerHTML = `<div class="bloque"><h3>👥 Notas de todos</h3>
       <div class="grupo-fila"><span class="nota chica ${claseNota(it.puntaje)}">${fmtNota(it.puntaje)}</span><div><b>Vos</b> · ${esc(it.titulo)}</div></div>
-      ${(otros || []).map(o => `<div class="grupo-fila"><span class="nota chica ${claseNota(o.puntaje)}">${fmtNota(o.puntaje)}</span>
-        <div><b>${esc(primerNombre(o.user_id))}</b> · ${esc(o.titulo)}${o.datos?.precio_calidad != null ? ` · P/C ${fmtNota(o.datos.precio_calidad)}` : ''}
-        ${o.notas ? `<div class="small muted">${esc(o.notas)}</div>` : ''}
-        <details class="resena"><summary>Ver todo lo que puso</summary>
-          ${(o.fotos || []).length ? `<div class="fotos">${o.fotos.map(k => `<div class="foto"><img data-foto="${esc(fotoChica(k))}" alt=""></div>`).join('')}</div>` : ''}
-          <div class="datos">${datosDe(o).filter(([k]) => k !== 'Precio / calidad').map(([k, v]) => `<div><span>${k}</span><b>${esc(v)}</b></div>`).join('')}</div>
-          ${o.etiquetas?.length ? `<div class="chips">${o.etiquetas.map(t => `<span class="chip">${esc(t)}</span>`).join('')}</div>` : ''}
-        </details></div></div>`).join('')}
+      ${otros.map(filaResena).join('')}
       ${faltan.length ? `<div class="small muted">Falta que puntúe: ${esc(faltan.join(', '))}</div>` : ''}</div>`;
     hidratarFotos(box);
   } catch (e) { /* sin conexión */ }
@@ -1466,6 +1664,7 @@ async function cargar() {
   try {
     S.items = await store.cargar();
     $('aviso').classList.add('hidden');
+    if (NUBE && USER?.aud) cargarAmigos().catch(() => {});
   } catch (e) {
     S.items = store.cache();
     $('aviso').textContent = 'Sin conexión: estás viendo lo último que se cargó. Para agregar o editar necesitás internet.';
@@ -1490,7 +1689,7 @@ function iniciarSesion(user) {
   try { localStorage.setItem('rk.ultimoUsuario', JSON.stringify({ id: user.id, email: user.email })); } catch (e) {}
   $('login').classList.add('hidden');
   cargar();
-  if (NUBE && user.aud) { actualizarPerfil().then(cargarAmigos).catch(() => {}); }
+  if (NUBE && user.aud) actualizarPerfil().catch(() => {});
 }
 
 $('btn-google').onclick = () => sb.auth.signInWithOAuth({ provider: 'google',

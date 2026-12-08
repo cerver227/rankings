@@ -226,3 +226,77 @@ begin
 end $$;
 revoke all on function public.usar_ia(int, int) from public, anon;
 grant execute on function public.usar_ia(int, int) to authenticated;
+
+-- =====================================================================
+--  Grupos de amigos y quién ve cada comida
+-- =====================================================================
+-- Cada comida tiene "ver": 'yo' (privada), 'grupos' (todos mis grupos) o 'g:<id>' (un grupo)
+alter table public.items add column if not exists ver text not null default 'yo';
+-- Cada comida es su propia "salida"; quien suma su reseña a la misma salida comparte el grupo
+update public.items set grupo = id where grupo is null;
+
+create table if not exists public.grupos_amigos (
+  id          uuid primary key default gen_random_uuid(),
+  nombre      text not null,
+  creado_por  uuid not null default auth.uid() references auth.users on delete cascade,
+  creado      timestamptz not null default now()
+);
+create table if not exists public.grupo_miembros (
+  grupo_id  uuid not null references public.grupos_amigos on delete cascade,
+  user_id   uuid not null references auth.users on delete cascade,
+  creado    timestamptz not null default now(),
+  primary key (grupo_id, user_id)
+);
+
+-- Funciones aparte para no hacer políticas recursivas
+create or replace function public.mis_equipos() returns setof uuid
+language sql stable security definer set search_path = public as $$
+  select grupo_id from public.grupo_miembros where user_id = auth.uid()
+$$;
+create or replace function public.mis_companeros() returns setof uuid
+language sql stable security definer set search_path = public as $$
+  select distinct m2.user_id from public.grupo_miembros m1
+  join public.grupo_miembros m2 on m2.grupo_id = m1.grupo_id
+  where m1.user_id = auth.uid()
+$$;
+revoke all on function public.mis_equipos() from public, anon;
+revoke all on function public.mis_companeros() from public, anon;
+grant execute on function public.mis_equipos() to authenticated;
+grant execute on function public.mis_companeros() to authenticated;
+
+alter table public.grupos_amigos  enable row level security;
+alter table public.grupo_miembros enable row level security;
+revoke all on public.grupos_amigos, public.grupo_miembros from anon;
+grant select, insert, update, delete on public.grupos_amigos, public.grupo_miembros to authenticated;
+
+drop policy if exists ga_ver on public.grupos_amigos;
+drop policy if exists ga_crear on public.grupos_amigos;
+drop policy if exists ga_editar on public.grupos_amigos;
+drop policy if exists ga_borrar on public.grupos_amigos;
+create policy ga_ver on public.grupos_amigos for select to authenticated
+  using (id in (select public.mis_equipos()) or creado_por = auth.uid());
+create policy ga_crear on public.grupos_amigos for insert to authenticated with check (creado_por = auth.uid());
+create policy ga_editar on public.grupos_amigos for update to authenticated
+  using (id in (select public.mis_equipos())) with check (id in (select public.mis_equipos()));
+create policy ga_borrar on public.grupos_amigos for delete to authenticated using (creado_por = auth.uid());
+
+drop policy if exists gm_ver on public.grupo_miembros;
+drop policy if exists gm_sumar on public.grupo_miembros;
+drop policy if exists gm_salir on public.grupo_miembros;
+create policy gm_ver on public.grupo_miembros for select to authenticated
+  using (grupo_id in (select public.mis_equipos()));
+-- Cualquiera del grupo puede sumar gente; el que lo crea se suma solo al principio
+create policy gm_sumar on public.grupo_miembros for insert to authenticated with check (
+  grupo_id in (select public.mis_equipos())
+  or exists (select 1 from public.grupos_amigos g where g.id = grupo_id and g.creado_por = auth.uid()));
+-- Salir uno mismo, o que el creador saque a alguien
+create policy gm_salir on public.grupo_miembros for delete to authenticated using (
+  user_id = auth.uid()
+  or exists (select 1 from public.grupos_amigos g where g.id = grupo_id and g.creado_por = auth.uid()));
+
+-- Ver (no tocar) las comidas que los de mis grupos dejaron visibles
+drop policy if exists items_ver_grupos on public.items;
+create policy items_ver_grupos on public.items for select to authenticated using (
+  (ver = 'grupos' and user_id in (select public.mis_companeros()))
+  or ver in (select 'g:' || x::text from public.mis_equipos() x)
+);
