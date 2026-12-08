@@ -722,9 +722,7 @@ function dibujarForm() {
 
     <div class="bloque"><h3>Fotos <span class="opc">(opcional)</span></h3>
       <div class="fotos" id="f-fotos"></div>
-      <button type="button" class="link small fotos-archivos" data-acc="foto-archivos">📂 Elegir desde Archivos (para que tome la ubicación)</button>
       <input type="file" id="f-file" accept="image/*" multiple class="hidden">
-      <input type="file" id="f-file2" accept="*/*" multiple class="hidden">
     </div>
 
     <div class="bloque"><h3>Qué comiste</h3>
@@ -1200,7 +1198,6 @@ document.addEventListener('click', async e => {
     case 'cancelar': F.nuevas.forEach(n => URL.revokeObjectURL(n.preview)); cerrarHoja(); break;
     case 'guardar': guardarForm(); break;
     case 'foto': $('f-file').click(); break;
-    case 'foto-archivos': $('f-file2').click(); break;
     case 'aca': estoyAca(); break;
     case 'ia-mic': iaMic(); break;
     case 'ia-completar': iaCompletar(); break;
@@ -1248,7 +1245,7 @@ document.addEventListener('pointerup', e => {
 });
 
 document.addEventListener('change', async e => {
-  if ((e.target.id === 'f-file' || e.target.id === 'f-file2') && F) {
+  if (e.target.id === 'f-file' && F) {
     const files = [...e.target.files].filter(f => !f.type || f.type.startsWith('image/')); e.target.value = '';
     toast(files.length > 1 ? 'Preparando fotos…' : 'Preparando foto…');
     let gps = null, cuando = null;

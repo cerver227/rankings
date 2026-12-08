@@ -194,4 +194,3 @@ main{max-width:640px;margin:0 auto;padding:4px 16px 16px}
 .grupo-fila{display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-top:1px solid var(--line)}
 .grupo-fila:first-of-type{border-top:0}
 
-.fotos-archivos { display: block; margin-top: 4px; text-align: left; }
