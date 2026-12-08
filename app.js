@@ -1393,6 +1393,7 @@ $('btn-menu').onclick = e => {
   if (!m.classList.contains('hidden')) { m.classList.add('hidden'); return; }
   m.innerHTML = `<div class="info">${NUBE ? esc(USER?.email || '') : 'Modo local: los datos quedan solo en este navegador'}</div>
     ${NUBE ? `<button data-m="grupos">👥 Grupos y privacidad</button>` : ''}
+    <button data-m="tema">🎨 Tema: ${({ claro: 'Claro', oscuro: 'Oscuro' })[localStorage.getItem('rk.tema')] || 'Automático'}</button>
     <button data-m="casa">🏠 Mi casa${miCasa() ? ' <span class="small muted">(' + esc(miCasa().texto) + ')</span>' : ''}</button>
     <button data-m="csv">📄 Exportar planilla (CSV)</button>
     <button data-m="json">💾 Descargar copia de seguridad</button>
@@ -1405,8 +1406,17 @@ document.addEventListener('click', e => {
   const b = e.target.closest('#menu button');
   if (!e.target.closest('#menu') || b) m.classList.add('hidden');
   if (!b) return;
-  ({ grupos: verGrupos, casa: configurarCasa, csv: exportarCSV, json: exportarJSON, recargar: cargar, salir })[b.dataset.m]?.();
+  ({ tema: cambiarTema, grupos: verGrupos, casa: configurarCasa, csv: exportarCSV, json: exportarJSON, recargar: cargar, salir })[b.dataset.m]?.();
 });
+
+// Automático → Claro → Oscuro
+function cambiarTema() {
+  const orden = ['', 'claro', 'oscuro'], actual = localStorage.getItem('rk.tema') || '';
+  const nuevo = orden[(orden.indexOf(actual) + 1) % orden.length];
+  try { nuevo ? localStorage.setItem('rk.tema', nuevo) : localStorage.removeItem('rk.tema'); } catch (e) {}
+  if (nuevo) document.documentElement.dataset.tema = nuevo; else delete document.documentElement.dataset.tema;
+  toast('Tema: ' + ({ claro: 'Claro', oscuro: 'Oscuro' }[nuevo] || 'Automático (según el teléfono)'));
+}
 
 function descargar(nombre, texto, tipo) {
   const a = document.createElement('a');
