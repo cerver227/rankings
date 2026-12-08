@@ -106,6 +106,9 @@ language plpgsql security definer set search_path = public as $$
 declare n_dia int; n_mes int;
 begin
   if auth.uid() is null then return 'sin_usuario'; end if;
+  if not exists (select 1 from public.autorizados where lower(email) = lower(auth.jwt() ->> 'email')) then
+    return 'no_autorizado';
+  end if;
   perform pg_advisory_xact_lock(hashtext(auth.uid()::text));
   select count(*) into n_dia from public.uso_ia
     where user_id = auth.uid() and creado > now() - interval '24 hours';

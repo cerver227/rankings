@@ -70,7 +70,7 @@ function aBase64(buf: ArrayBuffer): string {
   return btoa(s);
 }
 
-// Solo deja pasar a usuarios logueados que estén en la lista de autorizados
+// Solo deja pasar sesiones válidas. Que el email esté en `autorizados` lo revisa la función SQL usar_ia.
 async function usuarioAutorizado(req: Request): Promise<boolean> {
   const url = Deno.env.get('SUPABASE_URL')!;
   const anon = req.headers.get('apikey') || Deno.env.get('SUPABASE_ANON_KEY') || '';
@@ -78,12 +78,7 @@ async function usuarioAutorizado(req: Request): Promise<boolean> {
   const r = await fetch(`${url}/auth/v1/user`, { headers: { apikey: anon, Authorization: auth } });
   if (!r.ok) return false;
   const user = await r.json();
-  if (!user?.email) return false;
-  const service = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
-  if (!service) return true; // las cuentas ya solo se pueden crear con emails autorizados
-  const q = await fetch(`${url}/rest/v1/autorizados?select=email&email=ilike.${encodeURIComponent(user.email)}`,
-    { headers: { apikey: service, Authorization: `Bearer ${service}` } });
-  return q.ok && (await q.json()).length > 0;
+  return !!user?.email;
 }
 
 // Tope propio de usos (además del límite de gasto de OpenAI). Se cuenta en la base, de forma atómica.
@@ -118,6 +113,7 @@ Deno.serve(async (req) => {
 
     // Si no pudo contar el uso, no llama a la IA (mejor fallar que gastar de más)
     const uso = await quedanUsos(req);
+    if (uso === 'no_autorizado' || uso === 'sin_usuario') return json({ error: 'No autorizado' }, 403);
     if (uso === 'dia') return json({ error: 'Llegaste al máximo de cargas con IA por hoy. Mañana podés seguir (o cargalo a mano).' }, 429);
     if (uso === 'mes') return json({ error: 'Llegaste al máximo de cargas con IA de este mes. Podés seguir cargando a mano.' }, 429);
     if (uso !== 'ok') return json({ error: 'No se pudo verificar el límite de uso. Probá de nuevo en un rato.' }, 503);
