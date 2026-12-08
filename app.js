@@ -665,21 +665,7 @@ async function iaCompletar() {
     IA.mensaje = n ? `✓ Completé ${n} ${n === 1 ? 'campo' : 'campos'}. Revisá abajo y guardá.` : 'No encontré datos para completar. Probá contando un poco más.';
     IA.enviando = false;
     iaRedibujar(false);
-    if (F.it.datos.lugar && F.it.datos.lat == null) {
-      $('f-buscar-geo').value = [F.it.datos.lugar, F.it.datos.barrio].filter(Boolean).join(' ');
-      const delivery = F.it.datos.modalidad === 'delivery', casa = miCasa();
-      buscarGeo().then(() => {
-        const r = $('f-geo-res'); if (!r || !F) return;
-        const cerca = F.geoRes?.[0];
-        if (delivery && casa && cerca && cerca._km < 15) {
-          elegirGeo(0);
-          $('f-geo-res').innerHTML = `<span class="small muted">🏠 Puse la sucursal más cercana a tu casa (a ${fmtKm(cerca._km)}). Si no es esa, buscá otra abajo.</span>`;
-        } else if (F.geoRes?.length) {
-          r.insertAdjacentHTML('afterbegin', '<span class="small muted">¿Es alguno de estos? Tocalo para guardar la ubicación.</span>');
-        }
-        if (delivery && !casa) r.insertAdjacentHTML('beforeend', '<span class="small muted">Tip: cargá tu casa en el menú ⋯ → 🏠 Mi casa y en delivery elijo sola la sucursal más cercana.</span>');
-      });
-    }
+    if (F.it.datos.lugar && (F.it.datos.lat == null || F.ubicDeFoto)) autoLugar();
   } catch (e) {
     IA.enviando = false; iaPintar();
     iaEstado('⚠️ ' + (e.message || e));
@@ -888,6 +874,78 @@ async function resolverLinkCorto(u) {
   } catch (e) { if (ok) ok.innerHTML = '<span class="small muted">⚠️ No pude leer ese link: ' + esc(e.message || e) + '</span>'; }
 }
 
+// Busca el lugar en el mapa y, si está claro cuál es, lo elige solo (sin otra llamada a la IA)
+async function autoLugar() {
+  const d = F.it.datos, lugar = $('f-lugar').value.trim();
+  if (!lugar) return;
+  const pista = [$('f-direccion').value.trim(), $('f-barrio').value.trim()].filter(Boolean).join(' ');
+  $('f-buscar-geo').value = [lugar, pista].filter(Boolean).join(' ');
+  await buscarGeo();
+  const caja = $('f-geo-res'); if (!caja || !F) return;
+  const res = F.geoRes || [];
+  const delivery = d.modalidad === 'delivery', casa = miCasa();
+  const coincide = x => { const a = norm(x.name), b = norm(lugar); return a && b && (a.includes(b) || b.includes(a)); };
+  let i = -1, porque = '';
+  if (delivery) {
+    if (casa && res[0] && res[0]._km < 15) { i = 0; porque = `la sucursal más cercana a tu casa (a ${fmtKm(res[0]._km)})`; }
+  } else if (F.fotoGeo) {
+    // La lista ya viene ordenada por distancia a donde sacaste la foto
+    i = res.findIndex(x => x._km < 0.3 && coincide(x));
+    if (i < 0) i = res.findIndex(x => x._km < 0.08);
+    if (i >= 0) porque = 'donde sacaste la foto';
+  } else if (pista && res.length) {
+    i = res.findIndex(x => x._rank === 0);
+    if (i >= 0) porque = 'por lo que dijiste';
+  } else {
+    const m = res.filter(coincide);
+    if (m.length === 1) { i = res.indexOf(m[0]); porque = 'el único que encontré'; }
+  }
+  if (i >= 0) {
+    const r = res[i];
+    elegirGeo(i);
+    F.ubicDeFoto = false;
+    const txt = `📍 Puse <b>${esc(r.name || '')}</b> — ${esc(r.display_name || '')} (${porque}).`;
+    $('f-geo-res').innerHTML = `<span class="small muted">${txt} Si no es ese, buscá otro acá.</span>`;
+    if (IA.mensaje) { IA.mensaje += '<br>' + txt; iaEstado(IA.mensaje); }
+    return;
+  }
+  if (delivery && F.ubicDeFoto) { d.lat = d.lng = null; F.ubicDeFoto = false; actualizarUbicForm(); }   // la foto era de tu casa
+  if (res.length) caja.insertAdjacentHTML('afterbegin', '<span class="small muted">¿Es alguno de estos? Tocalo para guardar la ubicación.</span>');
+  if (delivery && !casa) caja.insertAdjacentHTML('beforeend', '<span class="small muted">Tip: cargá tu casa en el menú ⋯ → 🏠 Mi casa y en delivery elijo sola la sucursal más cercana.</span>');
+}
+
+// Ubicación GPS guardada dentro de la foto (si el celular la dejó). Se lee del archivo original, antes de achicarlo.
+async function gpsDeFoto(file) {
+  try {
+    const b = new DataView(await file.slice(0, 256 * 1024).arrayBuffer());
+    if (b.getUint16(0) !== 0xFFD8) return null;
+    let o = 2;
+    while (o + 10 < b.byteLength) {
+      const m = b.getUint16(o), len = b.getUint16(o + 2);
+      if (m === 0xFFE1 && b.getUint32(o + 4) === 0x45786966) return leerGPS(b, o + 10);
+      if ((m & 0xFF00) !== 0xFF00 || m === 0xFFDA) return null;
+      o += 2 + len;
+    }
+  } catch (e) {}
+  return null;
+}
+function leerGPS(b, t) {
+  const le = b.getUint16(t) === 0x4949;
+  const u16 = p => b.getUint16(t + p, le), u32 = p => b.getUint32(t + p, le);
+  const tags = ifd => { const n = u16(ifd), r = {}; for (let k = 0; k < n; k++) { const e = ifd + 2 + k * 12; r[u16(e)] = e; } return r; };
+  const ifd0 = tags(u32(4));
+  if (!ifd0[0x8825]) return null;
+  const g = tags(u32(ifd0[0x8825] + 8));
+  if (!g[2] || !g[4]) return null;
+  const grados = e => { const off = u32(e + 8); const v = k => u32(off + k * 8) / (u32(off + k * 8 + 4) || 1); return v(0) + v(1) / 60 + v(2) / 3600; };
+  const ref = e => String.fromCharCode(b.getUint8(t + e + 8));
+  let lat = grados(g[2]), lng = grados(g[4]);
+  if (g[1] && ref(g[1]) === 'S') lat = -lat;
+  if (g[3] && ref(g[3]) === 'W') lng = -lng;
+  if (!lat || !lng || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+  return { lat, lng };
+}
+
 function elegirGeo(i) {
   const r = F.geoRes[i]; if (!r) return;
   $('f-geo-res').innerHTML = '';
@@ -1018,6 +1076,7 @@ async function posicionSilenciosa() {
 async function puntoReferencia() {
   const casa = miCasa();
   if (casa && F.it.datos.modalidad === 'delivery') return casa;
+  if (F.fotoGeo && F.it.datos.modalidad !== 'delivery') return F.fotoGeo;
   if (F.posicion) return F.posicion;
   if (F.it.datos.lat != null) return { lat: F.it.datos.lat, lng: F.it.datos.lng };
   const ahora = await posicionSilenciosa();
@@ -1033,7 +1092,7 @@ async function buscarGoogle(q, p) {
     const fd = new FormData();
     fd.append('buscar_lugar', q); fd.append('lat', p.lat); fd.append('lng', p.lng);
     const res = await iaLlamar(fd);
-    return (res.lugares || []).map(l => ({ name: l.nombre, display_name: l.direccion, lat: l.lat, lon: l.lng, address: null, maps_url: l.maps_url, google: true }));
+    return (res.lugares || []).map((l, i) => ({ _rank: i, name: l.nombre, display_name: l.direccion, lat: l.lat, lon: l.lng, address: null, maps_url: l.maps_url, google: true }));
   } catch (e) { return []; }
 }
 
@@ -1167,7 +1226,9 @@ document.addEventListener('change', async e => {
   if (e.target.id === 'f-file' && F) {
     const files = [...e.target.files]; e.target.value = '';
     toast(files.length > 1 ? 'Preparando fotos…' : 'Preparando foto…');
+    let gps = null;
     for (const f of files) {
+      if (!F.fotoGeo && !gps) gps = await gpsDeFoto(f);
       try {
         const { grande, chica } = await prepararFoto(f);
         if (!F) return;
@@ -1175,6 +1236,12 @@ document.addEventListener('change', async e => {
       } catch (err) { toast('No se pudo leer una de las fotos'); }
     }
     dibujarFotosForm();
+    if (gps && F) {
+      F.fotoGeo = gps;
+      if (F.it.datos.lat == null && F.it.datos.modalidad !== 'delivery') { ponerUbicacion(gps.lat, gps.lng, null); F.ubicDeFoto = true; }
+      if (F.ubicDeFoto && $('f-lugar').value.trim()) autoLugar();
+      else toast('📷 La foto tiene ubicación: la usé para el mapa');
+    }
   }
   // Elegir un lugar ya cargado copia su ubicación y tipo de comida
   if (e.target.id === 'f-lugar' && F) {
