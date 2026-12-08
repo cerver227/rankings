@@ -1286,6 +1286,11 @@ document.addEventListener('click', async e => {
     case 'pend-no': if (confirm('¿Descartar esta comida compartida?')) responderCompartido(+ds.c, 'descartado'); break;
     case 'otra': { const it = S.items.find(i => i.id === ds.id) || S.otros.find(i => i.id === ds.id); cerrarHoja(); abrirForm(nuevoItem(it), true); break; }
     case 'sumar': sumarResena(ds.g); break;
+    case 'grupos': verGrupos(); break;
+    case 'invitar': verInvitar(); break;
+    case 'inv-ok': invitar(); break;
+    case 'inv-copiar': navigator.clipboard?.writeText($('inv-res').dataset.msg).then(() => toast('Mensaje copiado'), () => toast('No se pudo copiar')); break;
+    case 'inv-compartir': navigator.share({ text: $('inv-res').dataset.msg }).catch(() => {}); break;
     case 'ver-mia': verItem(ds.id); break;
     case 'gr-crear': case 'gr-sumar': case 'gr-sacar': case 'gr-salir': case 'gr-def': case 'gr-abrir': grupoAccion(ds.acc, ds); break;
   }
@@ -1521,6 +1526,52 @@ function sumarResena(g) {
   toast(`Contá cómo te pareció a vos. Lo de ${primerNombre(o.user_id)} no se toca.`, 3500);
 }
 
+// ---------- Invitar amigos ----------
+const URL_APP = location.origin + location.pathname.replace(/index\.html$/, '');
+function mensajeInvitacion(email) {
+  return `¡Te invité a Mis Rankings! Es una app para puntuar comidas y ver las reseñas de los amigos.\n\n` +
+    `1. Abrí este enlace: ${URL_APP}\n2. Tocá "Entrar con Google" y elegí tu cuenta ${email}\n` +
+    `3. Para tenerla como app: en Android, menú ⋮ → "Agregar a la pantalla principal"; en iPhone, abrila en Safari → Compartir → "Agregar a inicio".`;
+}
+function verInvitar() {
+  abrirHoja(`<div class="hoja-top"><button class="link" data-acc="grupos">← Grupos</button><h2>Invitar</h2><span style="width:50px"></span></div>
+    <div class="bloque"><h3>¿A quién invitás?</h3>
+      <label class="lbl" for="inv-mail">Su mail de Google (Gmail)</label>
+      <input id="inv-mail" type="email" inputmode="email" autocomplete="off" placeholder="nombre@gmail.com">
+      <label class="lbl" for="inv-grupo">Sumarlo a un grupo</label>
+      <select id="inv-grupo"><option value="">Ninguno por ahora</option>${AM.equipos.map(g => `<option value="${g.id}">👥 ${esc(g.nombre)}</option>`).join('')}</select>
+      <div class="small muted" style="margin-top:10px">Le damos acceso a la app. Cuando entre por primera vez queda en el grupo que elegiste. Después te armo el mensaje con el enlace para que se lo mandes.</div>
+    </div>
+    <div class="btns"><button class="btn primario" data-acc="inv-ok">✉️ Invitar</button></div>
+    <div id="inv-res"></div>`);
+  setTimeout(() => $('inv-mail')?.focus(), 100);
+}
+async function invitar() {
+  const email = $('inv-mail').value.trim().toLowerCase(), grupo = $('inv-grupo').value || null;
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { toast('Escribí un mail válido'); $('inv-mail').focus(); return; }
+  const { data, error } = await sb.rpc('invitar', { p_email: email, p_grupo: grupo });
+  if (error) { toast('No se pudo invitar: ' + error.message, 4000); return; }
+  const errores = { mail_invalido: 'Ese mail no parece válido', grupo_ajeno: 'No estás en ese grupo', tope: 'Llegaste al máximo de invitaciones', no_autorizado: 'Tu cuenta no puede invitar' };
+  if (errores[data]) { toast(errores[data], 4000); return; }
+  const g = AM.equipos.find(x => x.id === grupo);
+  if (data === 'ya_tenia_cuenta') {
+    await cargarAmigos();
+    $('inv-res').innerHTML = `<div class="bloque"><b>✓ ${esc(email)} ya usa la app.</b> ${g ? `Ya está en ${esc(g.nombre)}.` : ''}</div>`;
+    return;
+  }
+  const msg = mensajeInvitacion(email);
+  $('inv-res').innerHTML = `<div class="bloque"><h3>✓ Listo, ya tiene acceso</h3>
+    <div class="small muted" style="margin-bottom:8px">${g ? `Cuando entre, queda en ${esc(g.nombre)}. ` : ''}Mandale esto:</div>
+    <div class="notas-txt inv-msg">${esc(msg)}</div>
+    <div class="btns" style="margin-top:10px">
+      <a class="btn primario" href="https://wa.me/?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">💬 Mandar por WhatsApp</a>
+      <button class="btn" data-acc="inv-copiar">📋 Copiar mensaje</button>
+      ${navigator.share ? `<button class="btn" data-acc="inv-compartir">↗️ Compartir</button>` : ''}
+    </div></div>`;
+  $('inv-res').dataset.msg = msg;
+  $('inv-mail').value = '';
+}
+
 // ---------- Grupos ----------
 function verDefecto() { return USER?.user_metadata?.ver_def || localStorage.getItem('rk.verDef') || 'grupos'; }
 async function guardarVerDefecto(v) {
@@ -1545,10 +1596,10 @@ function verGrupos() {
           ${g.creado_por === USER.id && u !== USER.id ? `<button class="link small" data-acc="gr-sacar" data-g="${g.id}" data-u="${u}">Sacar</button>` : ''}</div>`).join('')}
         <div class="btns" style="margin-top:8px">
           ${fuera.length ? `<select id="gr-sumar-${g.id}"><option value="">Sumar a alguien…</option>${fuera.map(p => `<option value="${esc(p.user_id)}">${esc(p.nombre || p.email)}</option>`).join('')}</select>
-            <button class="btn chico" data-acc="gr-sumar" data-g="${g.id}">Sumar</button>` : `<span class="small muted">Para sumar a alguien más, primero tiene que entrar a la app una vez.</span>`}
+            <button class="btn chico" data-acc="gr-sumar" data-g="${g.id}">Sumar</button>` : `<span class="small muted">Ya están todos los que usan la app. Para sumar a alguien nuevo, tocá ✉️ Invitar a un amigo.</span>`}
           <button class="link small" data-acc="gr-salir" data-g="${g.id}">Salir del grupo</button></div></div>`;
     }).join('')}
-    <div class="btns"><button class="btn primario" data-acc="gr-crear">＋ Crear grupo</button></div>
+    <div class="btns"><button class="btn primario" data-acc="invitar">✉️ Invitar a un amigo</button><button class="btn" data-acc="gr-crear">＋ Crear grupo</button></div>
     <div class="bloque" style="margin-top:12px"><h3>Privacidad</h3>
       <div class="small muted" style="margin-bottom:8px">Las comidas nuevas vienen marcadas así (en cada una lo podés cambiar):</div>
       <div class="chips"><button class="chip ${def === 'grupos' ? 'on' : ''}" data-acc="gr-def" data-v="grupos">👥 Mis grupos</button>

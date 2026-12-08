@@ -300,3 +300,60 @@ create policy items_ver_grupos on public.items for select to authenticated using
   (ver = 'grupos' and user_id in (select public.mis_companeros()))
   or ver in (select 'g:' || x::text from public.mis_equipos() x)
 );
+
+-- =====================================================================
+--  Invitaciones: cualquier usuario puede invitar a un amigo por mail
+-- =====================================================================
+create table if not exists public.invitaciones (
+  id        bigserial primary key,
+  email     text not null,
+  de        uuid not null default auth.uid() references auth.users on delete cascade,
+  grupo_id  uuid references public.grupos_amigos on delete set null,
+  usada     boolean not null default false,
+  creado    timestamptz not null default now()
+);
+alter table public.invitaciones enable row level security;
+revoke all on public.invitaciones from anon;
+grant select, delete on public.invitaciones to authenticated;
+drop policy if exists inv_ver on public.invitaciones;
+drop policy if exists inv_borrar on public.invitaciones;
+create policy inv_ver on public.invitaciones for select to authenticated using (de = auth.uid());
+create policy inv_borrar on public.invitaciones for delete to authenticated using (de = auth.uid() and not usada);
+
+-- Da acceso al mail (con tope de IA chico) y, si ya tiene cuenta, lo suma al grupo enseguida
+create or replace function public.invitar(p_email text, p_grupo uuid default null) returns text
+language plpgsql security definer set search_path = public as $$
+declare e text := lower(trim(p_email)); u uuid;
+begin
+  if auth.uid() is null then return 'sin_usuario'; end if;
+  if not exists (select 1 from public.autorizados where lower(email) = lower(auth.jwt() ->> 'email')) then return 'no_autorizado'; end if;
+  if e !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' then return 'mail_invalido'; end if;
+  if p_grupo is not null and p_grupo not in (select public.mis_equipos()) then return 'grupo_ajeno'; end if;
+  if (select count(*) from public.invitaciones where de = auth.uid()) >= 30 then return 'tope'; end if;
+  insert into public.autorizados (email, max_dia, max_mes) values (e, 10, 60) on conflict do nothing;
+  select id into u from auth.users where lower(email) = e;
+  if u is not null then
+    if p_grupo is not null then insert into public.grupo_miembros (grupo_id, user_id) values (p_grupo, u) on conflict do nothing; end if;
+    insert into public.invitaciones (email, grupo_id, usada) values (e, p_grupo, true);
+    return 'ya_tenia_cuenta';
+  end if;
+  insert into public.invitaciones (email, grupo_id) values (e, p_grupo);
+  return 'ok';
+end $$;
+revoke all on function public.invitar(text, uuid) from public, anon;
+grant execute on function public.invitar(text, uuid) to authenticated;
+
+-- Al crear la cuenta: solo si está autorizado; y lo suma a los grupos a los que lo invitaron
+create or replace function public.al_crear_usuario() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if not exists (select 1 from public.autorizados where lower(email) = lower(new.email)) then
+    raise exception 'EMAIL_NO_AUTORIZADO';
+  end if;
+  insert into public.grupo_miembros (grupo_id, user_id)
+    select distinct grupo_id, new.id from public.invitaciones
+    where lower(email) = lower(new.email) and grupo_id is not null and not usada
+  on conflict do nothing;
+  update public.invitaciones set usada = true where lower(email) = lower(new.email);
+  return new;
+end $$;
