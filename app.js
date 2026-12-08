@@ -465,7 +465,7 @@ function datosDe(it) {
     ['Ambiente', d.ambiente != null ? fmtNota(d.ambiente) + ' / 10' : null],
     ['Porción', d.porcion],
     ['Espera', d.espera != null ? d.espera + ' min' : null],
-    ['Con quién', d.con_quien],
+    ['Con quién', [...(d.con || []).map(quienEs), d.con_quien].filter(Boolean).join(', ') || null],
     ['Fecha', it.fecha ? fmtFecha(it.fecha) : null],
   ].filter(([, v]) => v && !String(v).startsWith('undefined'));
 }
@@ -732,6 +732,7 @@ async function iaCompletar() {
     leerForm();
     const n = aplicarIA(res.datos || {});
     IA.mensaje = n ? `✓ Completé ${n} ${n === 1 ? 'campo' : 'campos'}. Revisá abajo y guardá.` : 'No encontré datos para completar. Probá contando un poco más.';
+    if (F.iaAmigos?.length) IA.mensaje += `<br>👤 Marqué a ${esc(F.iaAmigos.map(primerNombre).join(' y '))}: le avisamos cuando guardes.`;
     IA.enviando = false;
     iaRedibujar(false);
     if (F.it.datos.lugar && (F.it.datos.lat == null || F.ubicDeFoto)) autoLugar();
@@ -755,6 +756,11 @@ function aplicarIA(r) {
   for (const k of ['lugar', 'cocina', 'precio', 'personas', 'moneda', 'modalidad', 'app', 'conviene', 'volveria', 'momento', 'porcion', 'espera', 'con_quien', 'direccion', 'barrio'])
     poner(d, k, r[k]);
   for (const k of ['precio_calidad', 'atencion', 'ambiente']) poner(d, k, nota10(r[k]));
+  F.iaAmigos = [];
+  if (r.con_quien && NUBE) {
+    const v = vincularAmigos(d.con_quien);
+    if (v.ids.length) { d.con = [...new Set([...(d.con || []), ...v.ids])]; d.con_quien = v.resto || null; F.iaAmigos = v.ids; }
+  }
   if (d.lugar) copiarLugarPrevio(d.lugar);
   return n;
 }
@@ -767,6 +773,54 @@ function copiarLugarPrevio(nombre) {
   for (const k of ['cocina', 'direccion', 'barrio', 'maps_url']) if (!d[k] && L2[k]) d[k] = L2[k];
   if (d.lat == null && L2.lat != null) { d.lat = L2.lat; d.lng = L2.lng; }
   return true;
+}
+
+// Amigos que se pueden marcar: los de mis grupos y los que ya compartieron conmigo
+function amigosParaElegir() {
+  if (!NUBE || !USER) return [];
+  const ids = new Set();
+  AM.equipos.forEach(g => g.miembros.forEach(u => ids.add(u)));
+  S.otros.forEach(o => ids.add(o.user_id));
+  AM.pendientes.forEach(p => ids.add(p.c.de));
+  ids.delete(USER.id);
+  let l = AM.perfiles.filter(p => ids.has(p.user_id));
+  if (!l.length) l = AM.perfiles.filter(p => p.user_id !== USER.id);
+  return l;
+}
+function opcionesVer(v, id = '') {
+  const ops = [['grupos', '👥 Mis grupos'], ...(AM.equipos.length > 1 ? AM.equipos.map(g => ['g:' + g.id, '👥 ' + g.nombre]) : []), ['yo', '🔒 Solo yo']];
+  return `<div class="chips" ${id ? `id="${id}" data-sel="${esc(v || 'yo')}"` : ''}>${ops.map(([k, t]) => `<button type="button" class="chip ${(v || 'yo') === k ? 'on' : ''}" data-ver="${esc(k)}">${esc(t)}</button>`).join('')}</div>`;
+}
+function bloqueConQuien(it) {
+  const d = it.datos, con = d.con || [], amigos = amigosParaElegir();
+  return `<div class="bloque"><h3>Con quién fuiste${NUBE && AM.equipos.length ? ' y quién la ve' : ''} <span class="opc">(opcional)</span></h3>
+    ${amigos.length ? `<label class="lbl">¿Fue alguien de la app con vos? <span class="opc">Le avisamos para que ponga su reseña</span></label>
+      <div class="chips" id="f-con-amigos">${amigos.map(p => `<button type="button" class="chip ${con.includes(p.user_id) ? 'on' : ''}" data-con="${esc(p.user_id)}">👤 ${esc(primerNombre(p.user_id))}</button>`).join('')}</div>` : ''}
+    <label class="lbl" for="f-con">${amigos.length ? 'Otros (que no usan la app)' : 'Con quién'}</label>
+    <input id="f-con" value="${esc(d.con_quien || '')}" autocomplete="off" placeholder="Ej: Juan, mis viejos">
+    ${NUBE && AM.equipos.length ? `<label class="lbl">¿Quién la ve?</label>${opcionesVer(it.ver)}` : ''}
+  </div>`;
+}
+// "fui con Vicky" → marca a Victoria si es la única amiga que coincide (Vicky/Victoria, Juanchi/Juan…)
+function vincularAmigos(txt) {
+  const amigos = amigosParaElegir(), ids = [], resto = [];
+  const pref = (a, b) => { let k = 0; while (k < a.length && k < b.length && a[k] === b[k]) k++; return k; };
+  String(txt || '').split(/,|\s+y\s+|\s+e\s+|\//i).map(x => x.trim()).filter(Boolean).forEach(tok => {
+    const t = norm(tok).split(/\s+/)[0];
+    const m = amigos.filter(p => { const n = norm(primerNombre(p.user_id)); return t.length >= 3 && (n === t || pref(n, t) >= 3); });
+    if (m.length === 1) ids.push(m[0].user_id); else resto.push(tok);
+  });
+  return { ids, resto: resto.join(', ') };
+}
+// Avisa a los amigos marcados (menos a los que ya tienen su reseña en esta salida)
+async function avisarA(it) {
+  if (!NUBE) return [];
+  const ya = new Set(S.otros.filter(o => o.grupo === it.grupo).map(o => o.user_id));
+  const para = (it.datos.con || []).filter(u => u !== USER.id && !ya.has(u));
+  if (!para.length) return [];
+  const { error } = await sb.from('compartidos').upsert(para.map(u => ({ item_id: it.id, para: u })), { onConflict: 'item_id,para', ignoreDuplicates: true });
+  if (error) throw error;
+  return para;
 }
 
 function dibujarForm() {
@@ -849,7 +903,6 @@ function dibujarForm() {
       <label class="lbl">Porción</label>${chipsUna('porcion', PORCIONES, d.porcion)}
       <div class="fila2">
         <div><label class="lbl" for="f-espera">Espera (minutos)</label><input id="f-espera" type="number" inputmode="numeric" min="0" value="${d.espera ?? ''}"></div>
-        <div><label class="lbl" for="f-con">Con quién</label><input id="f-con" value="${esc(d.con_quien || '')}" autocomplete="off"></div>
       </div>
       <label class="lbl" for="f-etiquetas">Etiquetas <span class="opc">(separadas por coma)</span></label>
       <input id="f-etiquetas" value="${esc((it.etiquetas || []).join(', '))}" placeholder="Ej: sin TACC, picante, para ir con amigos" autocomplete="off">
@@ -857,9 +910,7 @@ function dibujarForm() {
       <textarea id="f-notas" placeholder="Lo que quieras recordar: qué pedir, qué evitar, detalles…">${esc(it.notas || '')}</textarea>
     </div>
 
-    ${NUBE && AM.equipos.length ? `<div class="bloque"><h3>¿Quién la ve?</h3>
-      <div class="chips">${[['grupos', '👥 Mis grupos'], ...(AM.equipos.length > 1 ? AM.equipos.map(g => ['g:' + g.id, '👥 ' + g.nombre]) : []), ['yo', '🔒 Solo yo']]
-        .map(([v, t]) => `<button type="button" class="chip ${(it.ver || 'yo') === v ? 'on' : ''}" data-ver="${esc(v)}">${esc(t)}</button>`).join('')}</div></div>` : ''}
+    ${bloqueConQuien(it)}
 
     <button class="btn-primary" data-acc="guardar">Guardar</button>`);
   dibujarFotosForm();
@@ -908,12 +959,14 @@ async function guardarForm() {
     await store.guardar(it);
     await store.borrarFotos(F.quitadas);
     if (F.compartido) await responderCompartido(F.compartido, 'hecho');
+    let avisados = [];
+    try { avisados = await avisarA(it); } catch (e) { toast('Se guardó, pero no se pudo avisar a tus amigos', 4000); }
     const i = S.items.findIndex(x => x.id === it.id);
     if (i >= 0) S.items[i] = it; else S.items.push(it);
     F.nuevas.forEach(n => URL.revokeObjectURL(n.preview));
     const eraNuevo = F.esNuevo;
     cerrarHoja(); render();
-    toast(eraNuevo ? '¡Guardada!' : 'Cambios guardados');
+    toast((eraNuevo ? '¡Guardada!' : 'Cambios guardados') + (avisados.length ? ` Le avisamos a ${avisados.map(primerNombre).join(' y ')}.` : ''), 3500);
   } catch (e) {
     btns.forEach(b => b.disabled = false);
     toast(navigator.onLine ? 'No se pudo guardar: ' + (e.message || e) : 'Sin conexión: probá de nuevo cuando tengas internet', 4000);
@@ -1294,7 +1347,8 @@ document.addEventListener('click', async e => {
     case 'ver-mia': verItem(ds.id); break;
     case 'gr-crear': case 'gr-sumar': case 'gr-sacar': case 'gr-salir': case 'gr-def': case 'gr-abrir': grupoAccion(ds.acc, ds); break;
   }
-  if (ds.ver !== undefined && F) { F.it.ver = ds.ver; t.parentElement.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c === t)); return; }
+  if (ds.ver !== undefined) { if (F) F.it.ver = ds.ver; else t.parentElement.dataset.sel = ds.ver; t.parentElement.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c === t)); return; }
+  if (ds.con && F) { const c = new Set(F.it.datos.con || []); c.has(ds.con) ? c.delete(ds.con) : c.add(ds.con); F.it.datos.con = [...c]; t.classList.toggle('on', c.has(ds.con)); return; }
   if (ds.salida && t.classList.contains('item')) { if (F) return; verSalida(ds.salida); return; }
   if (ds.id && t.classList.contains('item')) { if (F) return; if (S.items.some(i => i.id === ds.id)) verItem(ds.id); else { const o = S.otros.find(i => i.id === ds.id); if (o) verSalida(o.grupo || o.id); } }
   if (ds.lugar && t.classList.contains('item')) verLugar(ds.lugar);
@@ -1429,7 +1483,7 @@ function exportarCSV() {
     ['Personas', i => i.datos.personas], ['Cómo fue', i => txtDe(MODALIDADES, i.datos.modalidad)], ['App', i => i.datos.app],
     ['Conviene', i => txtDe(CONVIENE, i.datos.conviene)], ['Volvería', i => txtDe(VOLVERIA, i.datos.volveria)], ['Momento', i => i.datos.momento],
     ['Atención', i => i.datos.atencion], ['Ambiente', i => i.datos.ambiente], ['Porción', i => i.datos.porcion], ['Espera (min)', i => i.datos.espera],
-    ['Con quién', i => i.datos.con_quien], ['Dirección', i => i.datos.direccion], ['Barrio', i => i.datos.barrio], ['Lat', i => i.datos.lat], ['Lng', i => i.datos.lng],
+    ['Con quién', i => [...(i.datos.con || []).map(quienEs), i.datos.con_quien].filter(Boolean).join(', ')], ['Dirección', i => i.datos.direccion], ['Barrio', i => i.datos.barrio], ['Lat', i => i.datos.lat], ['Lng', i => i.datos.lng],
     ['Etiquetas', i => (i.etiquetas || []).join(', ')], ['Notas', i => i.notas], ['Fotos', i => (i.fotos || []).length]];
   const celda = v => { if (v == null) return ''; const s = typeof v === 'number' ? String(v).replace('.', ',') : String(v); return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
   const filas = filtrados().map(i => cols.map(([, f]) => celda(f({ ...i, datos: i.datos || {} }))).join(';'));
@@ -1530,7 +1584,7 @@ function sumarResena(g) {
   it.fecha = o.fecha || hoyISO();
   it.fotos = [...(o.fotos || [])];
   it.grupo = o.grupo || o.id;
-  Object.assign(it.datos, { modalidad: d.modalidad || 'lugar', app: d.app || null, moneda: d.moneda || 'ARS', con_quien: primerNombre(o.user_id) });
+  Object.assign(it.datos, { modalidad: d.modalidad || 'lugar', app: d.app || null, moneda: d.moneda || 'ARS', con: [o.user_id] });
   cerrarHoja();
   abrirForm(it, true);
   toast(`Contá cómo te pareció a vos. Lo de ${primerNombre(o.user_id)} no se toca.`, 3500);
@@ -1671,7 +1725,7 @@ function puntuarCompartido(cid) {
   it.fecha = o.fecha || hoyISO();
   it.fotos = [...(o.fotos || [])];
   it.grupo = o.grupo || o.id;
-  Object.assign(it.datos, { modalidad: d.modalidad || 'lugar', app: d.app || null, moneda: d.moneda || 'ARS', con_quien: primerNombre(p.c.de) });
+  Object.assign(it.datos, { modalidad: d.modalidad || 'lugar', app: d.app || null, moneda: d.moneda || 'ARS', con: [p.c.de] });
   abrirForm(it, true);
   F.compartido = cid;
   toast(`Contá cómo te pareció a vos. Lo de ${primerNombre(p.c.de)} no se toca.`, 3500);
@@ -1685,26 +1739,33 @@ async function responderCompartido(cid, estado) {
 
 function elegirAmigos(id) {
   const it = S.items.find(i => i.id === id); if (!it) return;
-  const otros = AM.perfiles.filter(p => p.user_id !== USER.id);
-  if (!otros.length) { toast('Todavía no hay amigos en la app. Cuando entre alguien más, aparece acá.', 4000); return; }
+  const amigos = amigosParaElegir(), con = it.datos?.con || [];
+  if (!amigos.length && !AM.equipos.length) { toast('Todavía no hay amigos en la app. Invitá a alguien desde el menú ⋯ → 👥 Grupos.', 4000); return; }
   abrirHoja(`<div class="hoja-top"><button class="link" data-acc="cerrar">Cancelar</button><h2>Compartir</h2><span></span></div>
-    <div class="bloque"><h3>¿Con quién fuiste?</h3>
-      <div class="small muted" style="margin-bottom:10px">Le aparece "${esc(it.datos?.lugar || it.titulo)}" con las fotos para que lo puntúe a su manera. Tu reseña no la puede cambiar.</div>
-      ${otros.map(p => `<label class="amigo"><input type="checkbox" value="${esc(p.user_id)}"> ${p.avatar ? `<img src="${esc(p.avatar)}" alt="" referrerpolicy="no-referrer">` : '<span class="av">👤</span>'} <span>${esc(p.nombre || p.email)}</span></label>`).join('')}
-    </div>
-    <div class="btns"><button class="btn primario" data-acc="compartir-ok" data-id="${esc(id)}">👥 Compartir</button></div>`);
+    <div class="small muted" style="margin:0 4px 10px">"${esc(it.datos?.lugar || it.titulo)}"</div>
+    ${AM.equipos.length ? `<div class="bloque"><h3>¿Quién la ve?</h3>${opcionesVer(it.ver, 'cmp-ver')}
+      <div class="small muted" style="margin-top:8px">Los de tu grupo la ven en 👥 Amigos y, si fueron, pueden sumar su reseña.</div></div>` : ''}
+    ${amigos.length ? `<div class="bloque"><h3>¿Fue alguien con vos?</h3>
+      <div class="small muted" style="margin-bottom:10px">Le avisamos para que ponga su reseña (la ve aunque sea privada). Tu reseña no la puede cambiar.</div>
+      ${amigos.map(p => `<label class="amigo"><input type="checkbox" value="${esc(p.user_id)}" ${con.includes(p.user_id) ? 'checked' : ''}> ${p.avatar ? `<img src="${esc(p.avatar)}" alt="" referrerpolicy="no-referrer">` : '<span class="av">👤</span>'} <span>${esc(p.nombre || p.email)}</span></label>`).join('')}
+    </div>` : ''}
+    <div class="btns"><button class="btn primario" data-acc="compartir-ok" data-id="${esc(id)}">Listo</button></div>`);
 }
 
 async function compartirCon(id) {
   const it = S.items.find(i => i.id === id); if (!it) return;
   const para = [...document.querySelectorAll('.amigo input:checked')].map(i => i.value);
-  if (!para.length) { toast('Elegí al menos uno'); return; }
+  const ver = $('cmp-ver')?.dataset.sel || it.ver || 'yo';
   try {
-    if (!it.grupo) { it.grupo = it.id; await store.guardar(it); }
-    const { error } = await sb.from('compartidos').upsert(para.map(p => ({ item_id: it.id, para: p })), { onConflict: 'item_id,para', ignoreDuplicates: true });
-    if (error) throw error;
+    const antes = { ver: it.ver, con: it.datos.con };
+    it.ver = ver;
+    it.datos = { ...it.datos, con: para };
+    if (!para.length) delete it.datos.con;
+    try { await store.guardar(it); } catch (e) { Object.assign(it, { ver: antes.ver }); it.datos.con = antes.con; throw e; }
+    const avisados = await avisarA(it);
     cerrarHoja(); render();
-    toast(`Compartida con ${para.map(primerNombre).join(' y ')}`);
+    const partes = [AM.equipos.length ? txtVer(ver) : '', avisados.length ? `le avisamos a ${avisados.map(primerNombre).join(' y ')}` : ''].filter(Boolean);
+    toast('Listo: ' + partes.join(' · '), 3500);
   } catch (e) { toast('No se pudo compartir: ' + (e.message || e), 4000); }
 }
 
