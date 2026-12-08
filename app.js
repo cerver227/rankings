@@ -507,24 +507,26 @@ function abrirForm(it, esNuevo) {
 }
 
 // ---------- Carga con IA ----------
-// Caja estilo chat: escribís, o tocás el micrófono, dictás (se ve el texto en vivo si el
-// navegador lo permite) y al terminar se pule la transcripción. Después tocás ✨ para completar.
-const IA = { grabando: false, puliendo: false, enviando: false, rec: null, stream: null, partes: [], voz: null,
-  base: '', vivoFinal: '', inicio: 0, timer: null, texto: '', mensaje: '' };
+// Caja estilo chat: escribís, o tocás el micrófono y dictás. El dictado lo hace el navegador
+// del teléfono (gratis, con el servicio de voz de Google o Apple; a OpenAI no va ningún audio):
+// el texto aparece en la caja y lo podés corregir.
+// Recién al tocar ↑ se manda el TEXTO (y la foto, si hay) a la IA para completar la ficha.
+const IA = { grabando: false, cerrando: false, enviando: false, voz: null, base: '', previo: '', sesion: '',
+  inicio: 0, timer: null, texto: '', mensaje: '' };
 const ICO_MIC = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
 const ICO_STOP = '<svg viewBox="0 0 24 24" width="18" height="18"><rect x="5" y="5" width="14" height="14" rx="3" fill="currentColor"/></svg>';
 const ICO_ENVIAR = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const ES_ANDROID = /Android/i.test(navigator.userAgent);
 
 function iaReiniciar() {
   iaCortarGrabacion();
-  Object.assign(IA, { grabando: false, puliendo: false, enviando: false, partes: [], base: '', vivoFinal: '', texto: '', mensaje: '' });
+  Object.assign(IA, { grabando: false, cerrando: false, enviando: false, base: '', previo: '', sesion: '', texto: '', mensaje: '' });
 }
 function iaCortarGrabacion() {
-  if (IA.rec && IA.rec.state !== 'inactive') { IA.rec.onstop = null; IA.rec.stop(); }
-  if (IA.voz) { IA.voz.onend = null; try { IA.voz.abort(); } catch (e) {} }
-  if (IA.stream) IA.stream.getTracks().forEach(t => t.stop());
+  if (IA.voz) { IA.voz.onend = IA.voz.onresult = IA.voz.onerror = null; try { IA.voz.abort(); } catch (e) {} }
   clearInterval(IA.timer);
-  IA.rec = IA.voz = IA.stream = null;
+  IA.voz = null;
 }
 function iaRedibujar(leer = true) {
   // Vuelve a dibujar el formulario sin perder lo escrito
@@ -543,96 +545,88 @@ function iaEstado(html) { const e = $('ia-estado'); if (e) e.innerHTML = html ||
 function iaPintar() {
   // Actualiza solo la caja (sin redibujar el formulario)
   const caja = $('ia-caja'); if (!caja) return;
-  caja.classList.toggle('grabando', IA.grabando);
-  caja.classList.toggle('ocupada', IA.puliendo || IA.enviando);
-  $('ia-mic').innerHTML = IA.grabando ? ICO_STOP : ICO_MIC;
-  $('ia-mic').setAttribute('aria-label', IA.grabando ? 'Terminar de dictar' : 'Dictar');
-  $('ia-mic').disabled = IA.puliendo || IA.enviando;
-  $('ia-enviar').disabled = IA.grabando || IA.puliendo || IA.enviando;
-  $('ia-texto').readOnly = IA.grabando || IA.puliendo || IA.enviando;
+  const dictando = IA.grabando || IA.cerrando;
+  caja.classList.toggle('grabando', dictando);
+  caja.classList.toggle('ocupada', IA.enviando);
+  $('ia-mic').innerHTML = dictando ? ICO_STOP : ICO_MIC;
+  $('ia-mic').setAttribute('aria-label', dictando ? 'Terminar de dictar' : 'Dictar');
+  $('ia-mic').disabled = IA.enviando || IA.cerrando;
+  $('ia-enviar').disabled = dictando || IA.enviando;
+  $('ia-texto').readOnly = dictando || IA.enviando;
 }
 const mmss = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+const unir = (...p) => p.map(x => (x || '').trim()).filter(Boolean).join(' ');
 
-async function iaMic() {
-  if (IA.grabando) { iaTerminarDictado(); return; }
-  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { toast('Este navegador no permite grabar audio: escribilo en la caja.'); return; }
-  try { IA.stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
-  catch (e) { toast('No diste permiso para usar el micrófono'); return; }
-  const tipo = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'].find(t => MediaRecorder.isTypeSupported(t)) || '';
-  IA.rec = new MediaRecorder(IA.stream, tipo ? { mimeType: tipo } : undefined);
-  IA.partes = [];
-  IA.rec.ondataavailable = e => e.data.size && IA.partes.push(e.data);
-  IA.rec.onstop = iaPulir;
-  IA.base = $('ia-texto').value.trim();
-  IA.vivoFinal = '';
-  IA.rec.start(250);
-  IA.inicio = Date.now(); IA.grabando = true;
-  iaPintar();
-  const tick = () => iaEstado(`<span class="ia-punto"></span> Escuchando… ${mmss(Math.round((Date.now() - IA.inicio) / 1000))} · tocá ■ para terminar`);
-  tick(); IA.timer = setInterval(tick, 500);
-  iaTextoEnVivo();
+function iaMostrarDictado() {
+  const t = $('ia-texto'); if (!t) return;
+  const dicho = unir(IA.previo, IA.sesion);
+  t.value = IA.base && dicho ? IA.base + '\n' + dicho : (IA.base || dicho);
+  iaAjustarAlto();
+  t.scrollTop = t.scrollHeight;
 }
 
-// Texto en vivo con el reconocimiento de voz del navegador (si existe). Es solo una vista previa.
-function iaTextoEnVivo() {
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) return;
-  try {
-    const v = new SR();
-    v.lang = 'es-AR'; v.continuous = true; v.interimResults = true;
-    v.onresult = e => {
-      let parcial = '';
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        const r = e.results[i];
-        if (r.isFinal) IA.vivoFinal += (IA.vivoFinal ? ' ' : '') + r[0].transcript.trim();
-        else parcial += r[0].transcript;
-      }
-      const vivo = [IA.vivoFinal, parcial.trim()].filter(Boolean).join(' ');
-      $('ia-texto').value = [IA.base, vivo].filter(Boolean).join(IA.base ? '\n' : '');
-      iaAjustarAlto();
-    };
-    v.onerror = () => {};
-    v.onend = () => { if (IA.grabando && IA.voz === v) { try { v.start(); } catch (e) {} } };
-    v.start();
-    IA.voz = v;
-  } catch (e) { IA.voz = null; }
+function iaMic() {
+  if (IA.cerrando) return;
+  if (IA.grabando) { iaTerminarDictado(); return; }
+  if (!SR) { toast('Este navegador no tiene dictado: usá el micrófono del teclado del celu o escribilo.'); $('ia-texto').focus(); return; }
+  IA.base = $('ia-texto').value.trim();
+  IA.previo = ''; IA.sesion = '';
+  IA.grabando = true; IA.inicio = Date.now();
+  iaPintar();
+  const tick = () => iaEstado(`<span class="ia-punto"></span> Escuchando… ${mmss(Math.round((Date.now() - IA.inicio) / 1000))} · tocá ■ cuando termines`);
+  tick(); IA.timer = setInterval(tick, 500);
+  iaEscuchar();
+}
+
+// Una "sesión" del reconocimiento de voz. El navegador la corta sola tras un silencio,
+// así que mientras sigas dictando se vuelve a arrancar y se va sumando el texto.
+function iaEscuchar() {
+  let v;
+  try { v = new SR(); } catch (e) { iaFinDictado('⚠️ No se pudo usar el dictado. Escribilo en la caja.'); return; }
+  v.lang = 'es-AR';
+  v.continuous = !ES_ANDROID;   // en Android el modo continuo repite frases
+  v.interimResults = true;
+  v.onresult = e => {
+    let txt = '';
+    for (let i = 0; i < e.results.length; i++) txt += ' ' + e.results[i][0].transcript;
+    IA.sesion = txt.trim();
+    iaMostrarDictado();
+  };
+  v.onerror = e => {
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { IA.grabando = false; iaFinDictado('⚠️ No diste permiso para usar el micrófono.'); }
+    else if (e.error === 'network') { IA.grabando = false; iaFinDictado('⚠️ El dictado necesita internet. Probá de nuevo o escribilo.'); }
+  };
+  v.onend = () => {
+    if (IA.voz !== v) return;
+    IA.previo = unir(IA.previo, IA.sesion); IA.sesion = '';
+    if (IA.grabando) { try { v.start(); return; } catch (e) { iaEscuchar(); return; } }
+    iaFinDictado();
+  };
+  IA.voz = v;
+  try { v.start(); } catch (e) { iaFinDictado('⚠️ No se pudo usar el dictado. Escribilo en la caja.'); }
 }
 
 function iaTerminarDictado() {
-  IA.grabando = false;
+  // Deja que llegue lo último que dijiste antes de habilitar la caja para corregir
+  IA.grabando = false; IA.cerrando = true;
   clearInterval(IA.timer);
-  if (IA.voz) { IA.voz.onend = null; try { IA.voz.stop(); } catch (e) {} }
-  if (IA.rec && IA.rec.state !== 'inactive') IA.rec.stop(); // dispara iaPulir
+  iaPintar();
+  iaEstado('<span class="ia-girando"></span> Terminando…');
+  const v = IA.voz;
+  try { v?.stop(); } catch (e) {}
+  setTimeout(() => { if (IA.cerrando && IA.voz === v) iaFinDictado(); }, 1500);
 }
 
-// Manda el audio a transcribir (mejor que la vista previa) y lo deja en la caja para revisar
-async function iaPulir() {
-  if (IA.stream) IA.stream.getTracks().forEach(t => t.stop());
-  const tipo = IA.rec?.mimeType || 'audio/webm';
-  const audio = new Blob(IA.partes, { type: tipo });
-  const seg = Math.round((Date.now() - IA.inicio) / 1000);
-  IA.rec = IA.voz = IA.stream = null;
-  const vivo = IA.vivoFinal.trim();
-  if (!F) return;
-  if (seg < 1 || audio.size < 1500) { iaEstado(vivo ? '' : 'No se escuchó nada. Probá de nuevo.'); iaPintar(); return; }
-  IA.puliendo = true; iaPintar();
-  iaEstado('<span class="ia-girando"></span> Pasando el audio a texto…');
-  try {
-    const fd = new FormData();
-    const ext = tipo.includes('mp4') ? 'm4a' : tipo.includes('ogg') ? 'ogg' : 'webm';
-    fd.append('audio', audio, 'audio.' + ext);
-    fd.append('solo_transcribir', '1');
-    const res = await iaLlamar(fd);
-    if (!F) return;
-    const txt = (res.transcripcion || '').trim();
-    if (txt) $('ia-texto').value = [IA.base, txt].filter(Boolean).join(IA.base ? '\n' : '');
-    else if (!vivo) throw new Error('No se entendió el audio. Probá de nuevo o escribilo.');
-    iaEstado('Revisá el texto (podés corregirlo) y tocá <b>↑</b> para completar la ficha.');
-  } catch (e) {
-    iaEstado('⚠️ ' + (e.message || e) + (vivo ? ' Dejé lo que se alcanzó a escuchar.' : ''));
-  } finally {
-    IA.puliendo = false; if (F) { iaPintar(); iaAjustarAlto(); $('ia-texto').focus(); }
-  }
+function iaFinDictado(aviso) {
+  if (IA.voz) { IA.voz.onend = IA.voz.onresult = IA.voz.onerror = null; try { IA.voz.abort(); } catch (e) {} }
+  IA.voz = null; IA.grabando = false; IA.cerrando = false;
+  clearInterval(IA.timer);
+  if (!F || !$('ia-texto')) return;
+  iaPintar();
+  const algo = unir(IA.previo, IA.sesion);
+  iaEstado(aviso || (algo ? 'Revisá el texto (podés corregirlo) y tocá <b>↑</b> para completar la ficha.' : 'No se escuchó nada. Probá de nuevo.'));
+  iaAjustarAlto();
+  if (algo) $('ia-texto').focus();
 }
 
 async function iaLlamar(fd) {
@@ -644,7 +638,7 @@ async function iaLlamar(fd) {
 }
 
 async function iaCompletar() {
-  if (IA.grabando || IA.puliendo || IA.enviando) return;
+  if (IA.grabando || IA.cerrando || IA.enviando) return;
   IA.texto = $('ia-texto').value.trim();
   const foto = F.nuevas[0]?.chica;
   if (!IA.texto && !foto) { toast('Escribí o dictá cómo fue (o agregá una foto)'); $('ia-texto').focus(); return; }

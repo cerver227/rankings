@@ -1,9 +1,9 @@
 // =====================================================================
 //  Mis Rankings — función "cargar-ia" (Supabase Edge Function)
-//  Recibe un audio, un texto y/o una foto, y devuelve los campos de la
-//  comida en JSON para completar el formulario. La clave de OpenAI vive
+//  Recibe un texto (escrito o dictado en el teléfono) y/o una foto, y devuelve
+//  los campos de la comida en JSON para completar el formulario. No recibe audio. La clave de OpenAI vive
 //  acá como secreto (OPENAI_API_KEY); nunca llega a la app.
-//  Modelos configurables con los secretos OPENAI_MODEL y OPENAI_TRANSCRIBE_MODEL.
+//  Modelo: gpt-6-luna (el más barato de OpenAI); se cambia con el secreto OPENAI_MODEL.
 //  Necesita la función SQL usar_ia (ver supabase/esquema.sql) para el tope de usos.
 // =====================================================================
 
@@ -87,7 +87,7 @@ async function usuarioAutorizado(req: Request): Promise<boolean> {
 }
 
 // Tope propio de usos (además del límite de gasto de OpenAI). Se cuenta en la base, de forma atómica.
-// Por defecto 40 por día y 200 por mes (cada dictado y cada ficha cuentan uno); se cambian con los secretos IA_MAX_DIA e IA_MAX_MES.
+// Por defecto 40 por día y 200 por mes (cada ficha completada cuenta uno); se cambian con los secretos IA_MAX_DIA e IA_MAX_MES.
 async function quedanUsos(req: Request): Promise<string> {
   const url = Deno.env.get('SUPABASE_URL')!;
   const anon = req.headers.get('apikey') || Deno.env.get('SUPABASE_ANON_KEY') || '';
@@ -109,42 +109,18 @@ Deno.serve(async (req) => {
     if (!key) return json({ error: 'Falta cargar la clave de OpenAI (secreto OPENAI_API_KEY) en Supabase.' }, 500);
 
     const form = await req.formData();
-    const audio = form.get('audio');
     const foto = form.get('foto');
-    const texto = String(form.get('texto') || '').trim();
+    const relato = String(form.get('texto') || '').trim().slice(0, 8000);
     const hoy = String(form.get('hoy') || new Date().toISOString().slice(0, 10));
     const lugares = String(form.get('lugares') || '').slice(0, 3000);
-    const soloTranscribir = form.get('solo_transcribir') === '1';
-    const hayAlgo = (audio instanceof File && audio.size > 0) || texto || (foto instanceof File && foto.size > 0);
-    if (!hayAlgo) return json({ error: 'Grabá un audio, escribí algo o agregá una foto.' }, 400);
+    const hayFoto = foto instanceof File && foto.size > 0;
+    if (!relato && !hayFoto) return json({ error: 'Escribí o dictá cómo fue (o agregá una foto).' }, 400);
 
     // Si no pudo contar el uso, no llama a la IA (mejor fallar que gastar de más)
     const uso = await quedanUsos(req);
     if (uso === 'dia') return json({ error: 'Llegaste al máximo de cargas con IA por hoy. Mañana podés seguir (o cargalo a mano).' }, 429);
     if (uso === 'mes') return json({ error: 'Llegaste al máximo de cargas con IA de este mes. Podés seguir cargando a mano.' }, 429);
     if (uso !== 'ok') return json({ error: 'No se pudo verificar el límite de uso. Probá de nuevo en un rato.' }, 503);
-
-    // 1) Audio -> texto
-    let transcripcion = '';
-    if (audio instanceof File && audio.size > 0) {
-      if (audio.size > 20 * 1024 * 1024) return json({ error: 'El audio es muy largo (máx. ~20 MB).' }, 400);
-      const fd = new FormData();
-      fd.append('file', audio, audio.name || 'audio.webm');
-      fd.append('model', Deno.env.get('OPENAI_TRANSCRIBE_MODEL') || 'gpt-transcribe');
-      fd.append('language', 'es');
-      const r = await fetch('https://api.openai.com/v1/audio/transcriptions', {
-        method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: fd,
-      });
-      const j = await r.json();
-      if (!r.ok) return json({ error: 'No se pudo transcribir el audio: ' + (j?.error?.message || r.status) }, 502);
-      transcripcion = String(j.text || '').trim();
-    }
-    // Dictado: solo devuelve el texto para que el usuario lo revise antes de mandarlo
-    if (soloTranscribir) return json({ transcripcion });
-
-    const relato = [texto, transcripcion].filter(Boolean).join('\n');
-    const hayFoto = foto instanceof File && foto.size > 0;
-    if (!relato && !hayFoto) return json({ error: 'Grabá un audio, escribí algo o agregá una foto.' }, 400);
 
     // 2) Texto (+ foto) -> campos
     const contenido: unknown[] = [{
@@ -159,7 +135,7 @@ Deno.serve(async (req) => {
       method: 'POST',
       headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        model: Deno.env.get('OPENAI_MODEL') || 'gpt-6.2-sol',
+        model: Deno.env.get('OPENAI_MODEL') || 'gpt-6-luna',
         messages: [{ role: 'system', content: SISTEMA }, { role: 'user', content: contenido }],
         response_format: { type: 'json_schema', json_schema: { name: 'comida', strict: true, schema: SCHEMA } },
       }),
@@ -171,7 +147,7 @@ Deno.serve(async (req) => {
     let datos;
     try { datos = JSON.parse(msg?.content || ''); } catch { return json({ error: 'La IA devolvió algo que no se pudo leer. Probá de nuevo.' }, 502); }
 
-    return json({ datos, transcripcion });
+    return json({ datos });
   } catch (e) {
     return json({ error: 'Error en el servidor: ' + ((e as Error).message || e) }, 500);
   }
