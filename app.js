@@ -891,10 +891,10 @@ async function resolverLinkCorto(u) {
 function elegirGeo(i) {
   const r = F.geoRes[i]; if (!r) return;
   $('f-geo-res').innerHTML = '';
-  if (r.name && !$('f-lugar').value.trim()) $('f-lugar').value = r.name;
+  if (r.name) $('f-lugar').value = r.name;   // el nombre bien escrito de Maps reemplaza lo que tipeaste
   $('f-direccion').value = direccionDe(r.address) || r.display_name;
   $('f-barrio').value = barrioDe(r.address) || $('f-barrio').value;
-  if (r.maps_url && !$('f-maps').value.trim()) $('f-maps').value = r.maps_url;
+  if (r.maps_url) $('f-maps').value = r.maps_url;
   ponerUbicacion(r.lat, r.lon, null);
 }
 function marcarCocina() {
