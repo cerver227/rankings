@@ -61,6 +61,7 @@ const COCINAS_BASE = ['Hamburguesa', 'Pizza', 'Parrilla', 'Pastas', 'Sushi', 'Em
 const EMOJI_COCINA = { hamburguesa: '🍔', pizza: '🍕', parrilla: '🥩', pastas: '🍝', sushi: '🍣', empanadas: '🥟', milanesa: '🍖',
   'cafe / brunch': '☕', helado: '🍦', mexicana: '🌮', arabe: '🧆', peruana: '🐟', china: '🥡', sandwich: '🥪', postre: '🍰', vegetariana: '🥗' };
 const emojiDe = it => EMOJI_COCINA[norm(it.datos?.cocina)] || '🍽️';
+const emojiCocina = c => EMOJI_COCINA[norm(c)] ? EMOJI_COCINA[norm(c)] + ' ' : '';
 const txtDe = (lista, id) => (lista.find(o => o.id === id) || {}).txt || '';
 
 // =====================================================================
@@ -659,7 +660,18 @@ async function iaCompletar() {
     iaRedibujar(false);
     if (F.it.datos.lugar && F.it.datos.lat == null) {
       $('f-buscar-geo').value = [F.it.datos.lugar, F.it.datos.barrio].filter(Boolean).join(' ');
-      buscarGeo().then(() => { const r = $('f-geo-res'); if (r && F?.geoRes?.length) r.insertAdjacentHTML('afterbegin', '<span class="small muted">¿Es alguno de estos? Tocalo para guardar la ubicación.</span>'); });
+      const delivery = F.it.datos.modalidad === 'delivery', casa = miCasa();
+      buscarGeo().then(() => {
+        const r = $('f-geo-res'); if (!r || !F) return;
+        const cerca = F.geoRes?.[0];
+        if (delivery && casa && cerca && cerca._km < 15) {
+          elegirGeo(0);
+          $('f-geo-res').innerHTML = `<span class="small muted">🏠 Puse la sucursal más cercana a tu casa (a ${fmtKm(cerca._km)}). Si no es esa, buscá otra abajo.</span>`;
+        } else if (F.geoRes?.length) {
+          r.insertAdjacentHTML('afterbegin', '<span class="small muted">¿Es alguno de estos? Tocalo para guardar la ubicación.</span>');
+        }
+        if (delivery && !casa) r.insertAdjacentHTML('beforeend', '<span class="small muted">Tip: cargá tu casa en el menú ⋯ → 🏠 Mi casa y en delivery elijo sola la sucursal más cercana.</span>');
+      });
     }
   } catch (e) {
     IA.enviando = false; iaPintar();
@@ -698,7 +710,8 @@ function copiarLugarPrevio(nombre) {
 function dibujarForm() {
   const it = F.it, d = it.datos;
   const lugaresPrevios = agruparLugares(itemsSeccion());
-  const cocinas = [...new Set([...cocinasUsadas(), ...COCINAS_BASE].map(c => c))];
+  const cocinas = [];
+  [d.cocina, ...cocinasUsadas(), ...COCINAS_BASE].forEach(c => { if (c && c.trim() && !cocinas.some(x => norm(x) === norm(c))) cocinas.push(c.trim()); });
   abrirHoja(`
     <div class="hoja-top"><button class="link" data-acc="cancelar">Cancelar</button><h2>${F.esNuevo ? 'Nueva comida' : 'Editar'}</h2>
       <button class="link" data-acc="guardar">Guardar</button></div>
@@ -726,8 +739,8 @@ function dibujarForm() {
       <input id="f-lugar" value="${esc(d.lugar || '')}" placeholder="Nombre del lugar" list="dl-lugares" autocomplete="off">
       <datalist id="dl-lugares">${lugaresPrevios.map(L2 => `<option value="${esc(L2.nombre)}">`).join('')}</datalist>
       <label class="lbl">Tipo de comida</label>
-      <input id="f-cocina" value="${esc(d.cocina || '')}" placeholder="Ej: Pizza" list="dl-cocinas" autocomplete="off">
-      <datalist id="dl-cocinas">${cocinas.map(c => `<option value="${esc(c)}">`).join('')}</datalist>
+      <input id="f-cocina" value="${esc(d.cocina || '')}" placeholder="Tocá uno o escribí otro (ej: Wrap)" autocomplete="off">
+      <div class="chips cocinas" id="f-cocinas">${cocinas.map(c => `<button type="button" class="chip ${norm(c) === norm(d.cocina || '') ? 'on' : ''}" data-cocina="${esc(c)}">${emojiCocina(c)}${esc(c)}</button>`).join('')}</div>
     </div>
 
     <div class="bloque"><h3>Puntaje</h3>
@@ -867,6 +880,58 @@ async function resolverLinkCorto(u) {
   } catch (e) { if (ok) ok.innerHTML = '<span class="small muted">⚠️ No pude leer ese link: ' + esc(e.message || e) + '</span>'; }
 }
 
+function elegirGeo(i) {
+  const r = F.geoRes[i]; if (!r) return;
+  $('f-geo-res').innerHTML = '';
+  if (r.name && !$('f-lugar').value.trim()) $('f-lugar').value = r.name;
+  $('f-direccion').value = direccionDe(r.address) || r.display_name;
+  $('f-barrio').value = barrioDe(r.address) || $('f-barrio').value;
+  ponerUbicacion(r.lat, r.lon, null);
+}
+function marcarCocina() {
+  const v = norm($('f-cocina')?.value || '');
+  document.querySelectorAll('#f-cocinas .chip').forEach(c => c.classList.toggle('on', norm(c.dataset.cocina) === v));
+}
+
+// ---------- Mi casa (para buscar la sucursal más cercana cuando pedís delivery) ----------
+function miCasa() {
+  const m = USER?.user_metadata?.casa;
+  if (m?.lat != null) return m;
+  try { return JSON.parse(localStorage.getItem('rk.casa') || 'null'); } catch (e) { return null; }
+}
+async function guardarCasa(casa) {
+  try { localStorage.setItem('rk.casa', JSON.stringify(casa)); } catch (e) {}
+  if (NUBE && sb) {
+    const { data, error } = await sb.auth.updateUser({ data: { casa } });
+    if (!error && data?.user) USER = data.user;
+  }
+}
+async function configurarCasa() {
+  const actual = miCasa();
+  const txt = prompt(`Tu casa${actual ? ' (ahora: ' + actual.texto + ')' : ''}\n\nEscribí tu dirección o una esquina cerca (ej: Av. Rivadavia y Acoyte, Caballito).\nDejalo vacío para usar tu ubicación actual. Escribí "borrar" para quitarla.`, '');
+  if (txt === null) return;
+  if (txt.trim().toLowerCase() === 'borrar') { await guardarCasa(null); try { localStorage.removeItem('rk.casa'); } catch (e) {} toast('Casa borrada'); return; }
+  if (!txt.trim()) {
+    if (!navigator.geolocation) { toast('Este dispositivo no da la ubicación'); return; }
+    toast('Buscando tu ubicación…', 8000);
+    navigator.geolocation.getCurrentPosition(async p => {
+      await guardarCasa({ texto: 'Mi ubicación del ' + fmtFecha(hoyISO()), lat: +p.coords.latitude.toFixed(5), lng: +p.coords.longitude.toFixed(5) });
+      toast('🏠 Casa guardada');
+    }, () => toast('No se pudo obtener la ubicación'), { enableHighAccuracy: true, timeout: 15000 });
+    return;
+  }
+  toast('Buscando…');
+  try {
+    const q = encodeURIComponent(txt.trim().replace(/\s+y\s+/i, ' & '));
+    let r = await nominatim(`search?q=${q}&limit=1&countrycodes=ar`);
+    if (!r.length) r = await nominatim(`search?q=${encodeURIComponent(txt.trim())}&limit=1&countrycodes=ar`);
+    if (!r.length) { toast('No encontré esa dirección. Probá con calle y altura, o el barrio.'); return; }
+    if (!confirm('¿Es acá?\n\n' + r[0].display_name)) return;
+    await guardarCasa({ texto: txt.trim(), lat: +(+r[0].lat).toFixed(5), lng: +(+r[0].lon).toFixed(5) });
+    toast('🏠 Casa guardada');
+  } catch (e) { toast('No se pudo buscar (¿sin conexión?)'); }
+}
+
 function actualizarUbicForm() {
   const d = F.it.datos;
   const tiene = d.lat != null && d.lng != null;
@@ -942,6 +1007,8 @@ async function posicionSilenciosa() {
 }
 // Punto de referencia: tu ubicación, la de esta ficha, la última conocida o tus lugares ya cargados
 async function puntoReferencia() {
+  const casa = miCasa();
+  if (casa && F.it.datos.modalidad === 'delivery') return casa;
   if (F.posicion) return F.posicion;
   if (F.it.datos.lat != null) return { lat: F.it.datos.lat, lng: F.it.datos.lng };
   const ahora = await posicionSilenciosa();
@@ -955,7 +1022,7 @@ async function puntoReferencia() {
 async function buscarGeo() {
   const q = $('f-buscar-geo').value.trim() || [$('f-lugar').value, $('f-barrio').value].filter(Boolean).join(' ');
   if (!q) { toast('Escribí un lugar o dirección'); return; }
-  $('f-geo-res').innerHTML = '<span class="small muted">Buscando cerca tuyo…</span>';
+  $('f-geo-res').innerHTML = `<span class="small muted">${F.it.datos.modalidad === 'delivery' && miCasa() ? 'Buscando cerca de tu casa…' : 'Buscando cerca tuyo…'}</span>`;
   try {
     const p = await puntoReferencia();
     const caja = km => { const dLat = km / 111, dLng = km / (111 * Math.cos(p.lat * Math.PI / 180)); return `${p.lng - dLng},${p.lat + dLat},${p.lng + dLng},${p.lat - dLat}`; };
@@ -1006,6 +1073,11 @@ document.addEventListener('click', async e => {
       if (g === 'modalidad') $('f-app-wrap').classList.toggle('hidden', F.it.datos.modalidad !== 'delivery');
       return;
     }
+    if (ds.cocina !== undefined) {
+      const inp = $('f-cocina');
+      inp.value = norm(inp.value) === norm(ds.cocina) ? '' : ds.cocina;
+      marcarCocina(); return;
+    }
     if (ds.quitar) {
       F.it.datos[ds.quitar] = null;
       const w = document.querySelector(`[data-escala="${ds.quitar}"]`); w.classList.remove('set');
@@ -1017,14 +1089,7 @@ document.addEventListener('click', async e => {
       else F.nuevas = F.nuevas.filter(n => n.key !== k);
       dibujarFotosForm(); return;
     }
-    if (ds.geo !== undefined) {
-      const r = F.geoRes[+ds.geo];
-      $('f-geo-res').innerHTML = '';
-      if (r.name && !$('f-lugar').value.trim()) $('f-lugar').value = r.name;
-      $('f-direccion').value = direccionDe(r.address) || r.display_name;
-      $('f-barrio').value = barrioDe(r.address) || $('f-barrio').value;
-      ponerUbicacion(r.lat, r.lon, null); return;
-    }
+    if (ds.geo !== undefined) { elegirGeo(+ds.geo); return; }
   }
 
   switch (ds.acc) {
@@ -1049,6 +1114,7 @@ document.addEventListener('input', e => {
   const t = e.target;
   if (!F) return;
   if (t.id === 'ia-texto') iaAjustarAlto();
+  if (t.id === 'f-cocina') marcarCocina();
   if (t.id === 'f-puntaje') {
     F.it.puntaje = +t.value;
     const v = $('f-puntaje-v'); v.textContent = fmtNota(F.it.puntaje); v.className = 'nota ' + claseNota(F.it.puntaje);
@@ -1122,6 +1188,7 @@ $('btn-menu').onclick = e => {
   const m = $('menu');
   if (!m.classList.contains('hidden')) { m.classList.add('hidden'); return; }
   m.innerHTML = `<div class="info">${NUBE ? esc(USER?.email || '') : 'Modo local: los datos quedan solo en este navegador'}</div>
+    <button data-m="casa">🏠 Mi casa${miCasa() ? ' <span class="small muted">(' + esc(miCasa().texto) + ')</span>' : ''}</button>
     <button data-m="csv">📄 Exportar planilla (CSV)</button>
     <button data-m="json">💾 Descargar copia de seguridad</button>
     ${NUBE ? `<button data-m="recargar">🔄 Volver a cargar</button><button data-m="salir">🚪 Cerrar sesión</button>` : ''}`;
@@ -1133,7 +1200,7 @@ document.addEventListener('click', e => {
   const b = e.target.closest('#menu button');
   if (!e.target.closest('#menu') || b) m.classList.add('hidden');
   if (!b) return;
-  ({ csv: exportarCSV, json: exportarJSON, recargar: cargar, salir })[b.dataset.m]?.();
+  ({ casa: configurarCasa, csv: exportarCSV, json: exportarJSON, recargar: cargar, salir })[b.dataset.m]?.();
 });
 
 function descargar(nombre, texto, tipo) {

@@ -179,3 +179,4 @@ main{max-width:640px;margin:0 auto;padding:4px 16px 16px}
 .ia-punto{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--danger);margin-right:4px;animation:late 1s infinite}
 .ia-girando{display:inline-block;width:12px;height:12px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;margin-right:4px;vertical-align:-1px;animation:gira .8s linear infinite}
 @keyframes gira{to{transform:rotate(360deg)}}
+.chips.cocinas{margin-top:8px}.chips.cocinas .chip{font-size:13px;padding:6px 10px}

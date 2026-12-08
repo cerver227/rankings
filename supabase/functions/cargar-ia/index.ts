@@ -44,22 +44,28 @@ const PROPS: Record<string, unknown> = {
 };
 const SCHEMA = { type: 'object', properties: PROPS, required: Object.keys(PROPS), additionalProperties: false };
 
-const SISTEMA = `Sos el asistente de una app personal para puntuar comidas. El usuario es de Argentina y te cuenta (hablado o escrito, en castellano rioplatense) qué comió y cómo le fue. Tu tarea es completar los campos de la ficha.
+const SISTEMA = `Sos el asistente de una app personal para puntuar comidas. El usuario es de Argentina y te cuenta (hablado o escrito, en castellano rioplatense) qué comió y cómo le fue. Tu tarea es completar los campos de la ficha. Todo lo que cuenta es sobre comida: interpretalo con conocimiento de platos, comidas típicas y locales/cadenas de Argentina.
+
+MUY IMPORTANTE: casi siempre el texto viene de un DICTADO POR VOZ del celular y tiene errores de transcripción (palabras mal escritas, cortadas o que suenan parecido). Interpretá por cómo suena y por el contexto, y escribí todo bien:
+- "rap" = wrap, "cesar" = César, "tea conection" / "ti conection" = Tea Connection, "mostaza" puede ser la cadena Mostaza, "fresa" puede ser "fresca", etc.
+- Números dictados raros: "por I en cuatro", "pa mi un cuatro" ≈ "para mí un 4". "un siete y medio" = 7.5.
+- Escribí plato y lugar con mayúsculas, tildes y la ortografía real del local (ej: "Wrap César", "Tea Connection").
 
 Reglas:
 - Completá SOLO lo que el usuario dijo o se deduce con seguridad. Lo que no mencionó va en null (o [] en etiquetas). No inventes puntajes, precios ni lugares.
 - plato: nombre corto y claro del plato (ej: "Hamburguesa doble cheddar"). Si comió varias cosas, el plato principal; lo demás va en notas.
 - lugar: nombre del local. Si coincide con uno de los "lugares ya cargados", usá exactamente esa escritura.
-- cocina: tipo de comida en una o dos palabras (Hamburguesa, Pizza, Parrilla, Pastas, Sushi, Empanadas, Milanesa, Café / Brunch, Helado, Mexicana, Árabe, Peruana, China, Sándwich, Postre, Vegetariana u otra).
+- cocina: tipo de comida en una o dos palabras. Usá una de estas si encaja bien: Hamburguesa, Pizza, Parrilla, Pastas, Sushi, Empanadas, Milanesa, Café / Brunch, Helado, Mexicana, Árabe, Peruana, China, Sándwich, Postre, Vegetariana. Si no encaja, poné la que corresponda aunque no esté en la lista (ej: Wrap, Ensalada, Poke, Tacos).
 - Puntajes (puntaje, precio_calidad, atencion, ambiente) de 1 a 10, con medios puntos como máximo. "un 8 y medio" = 8.5. Si da una opinión clara sin número ("espectacular", "malísimo", "zafa"), podés traducirla a un puntaje aproximado solo para "puntaje"; para los otros, solo si hay número o una opinión muy explícita.
 - precio: el total que pagó, como número. "24 lucas" o "24 mil" = 24000; "una luca" = 1000. personas: entre cuántos se pagó ese total ("entre los dos" = 2). Moneda ARS salvo que diga otra (dólares = USD, reales = BRL, etc.).
-- modalidad: "lugar" si comió en el local, "delivery" si lo pidió, "takeaway" si lo fue a buscar. app: por dónde pidió el delivery.
+- modalidad: "delivery" si lo pidió para que se lo traigan: "pedimos en X", "pedí de X", "pedí a X", "pedí por Rappi/PedidosYa", "me llegó", "lo pedimos a casa". "lugar" si comió en el local: "fui/fuimos a X", "comí en X" (si está en el local y dice "me pedí un...", sigue siendo lugar). "takeaway" si lo fue a buscar o lo compró para llevar. app: por dónde pidió el delivery.
 - conviene: si dice que conviene ir al local, pedir delivery o que da igual.
 - volveria: si, quizas o no.
 - espera: minutos que tardó, como número.
 - fecha: en formato AAAA-MM-DD. Usá la fecha de hoy que te paso para resolver "ayer", "el sábado", etc. Si no dice nada, null.
 - direccion y barrio: solo si los menciona.
 - etiquetas: palabras clave útiles para buscar después (ej: "picante", "sin TACC", "para ir con amigos"). Pocas, en minúscula.
+- Frases como "no lo pude terminar" o "me quedé con hambre" van en porcion (Abundante / Chica) y/o en notas, no en el puntaje.
 - notas: lo que quiera recordar y no entra en otros campos (qué pedir, qué evitar, detalles), breve, en primera persona, con sus palabras. null si no hay nada más.
 - Si mandó una foto, usala para reconocer el plato si no lo nombró, pero no la uses para inventar el puntaje.`;
 
