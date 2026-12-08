@@ -388,6 +388,7 @@ function abrirHoja(html) {
 function cerrarHoja() {
   $('hoja').classList.add('hidden'); $('hoja-in').innerHTML = ''; document.body.classList.remove('bloqueado');
   if (MINI) { MINI.remove(); MINI = null; }
+  if (F) iaReiniciar();
   F = null;
 }
 const linkMaps = d => d.maps_url || (d.lat != null ? `https://www.google.com/maps/search/?api=1&query=${d.lat},${d.lng}`
@@ -501,7 +502,118 @@ function nuevoItem(base) {
 
 function abrirForm(it, esNuevo) {
   F = { it: structuredClone(it), esNuevo, nuevas: [], quitadas: [], geoRes: [] };
+  iaReiniciar();
   dibujarForm();
+}
+
+// ---------- Carga con IA ----------
+const IA = { grabando: false, rec: null, partes: [], audio: null, seg: 0, inicio: 0, timer: null, texto: '', transcripcion: '', mensaje: '' };
+function iaReiniciar() {
+  if (IA.rec && IA.rec.state !== 'inactive') { IA.rec.onstop = null; IA.rec.stop(); }
+  if (IA.stream) IA.stream.getTracks().forEach(t => t.stop());
+  clearInterval(IA.timer);
+  Object.assign(IA, { grabando: false, rec: null, stream: null, partes: [], audio: null, seg: 0, texto: '', transcripcion: '', mensaje: '' });
+}
+function iaRedibujar(leer = true) {
+  // Vuelve a dibujar el formulario sin perder lo escrito
+  if (leer) leerForm();
+  IA.texto = $('ia-texto')?.value || IA.texto;
+  const scroll = $('hoja-in').scrollTop;
+  if (MINI) { MINI.remove(); MINI = null; }
+  dibujarForm();
+  $('hoja-in').scrollTop = scroll;
+}
+async function iaGrabar() {
+  if (IA.grabando) { IA.rec.stop(); return; }
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { toast('Este navegador no permite grabar audio. Escribilo en el cuadro.'); return; }
+  try {
+    IA.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (e) { toast('No diste permiso para usar el micrófono'); return; }
+  const tipo = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'].find(t => MediaRecorder.isTypeSupported(t)) || '';
+  IA.rec = new MediaRecorder(IA.stream, tipo ? { mimeType: tipo } : undefined);
+  IA.partes = [];
+  IA.rec.ondataavailable = e => e.data.size && IA.partes.push(e.data);
+  IA.rec.onstop = () => {
+    IA.stream.getTracks().forEach(t => t.stop());
+    clearInterval(IA.timer);
+    IA.audio = new Blob(IA.partes, { type: IA.rec.mimeType || 'audio/webm' });
+    IA.seg = Math.round((Date.now() - IA.inicio) / 1000);
+    IA.grabando = false;
+    if (F) iaRedibujar();
+  };
+  IA.rec.start();
+  IA.inicio = Date.now(); IA.grabando = true; IA.audio = null;
+  iaRedibujar();
+  IA.timer = setInterval(() => { const el = $('ia-audio'); if (el) el.textContent = `🔴 Grabando… ${Math.round((Date.now() - IA.inicio) / 1000)} s`; }, 500);
+  $('ia-audio').textContent = '🔴 Grabando… 0 s';
+}
+
+async function iaCompletar() {
+  if (IA.grabando) { toast('Primero terminá de grabar'); return; }
+  IA.texto = $('ia-texto').value.trim();
+  const foto = F.nuevas[0]?.chica;
+  if (!IA.audio && !IA.texto && !foto) { toast('Grabá un audio, escribí algo o agregá una foto'); return; }
+  const fd = new FormData();
+  if (IA.audio) {
+    const ext = IA.audio.type.includes('mp4') ? 'm4a' : IA.audio.type.includes('ogg') ? 'ogg' : 'webm';
+    fd.append('audio', IA.audio, 'audio.' + ext);
+  }
+  if (IA.texto) fd.append('texto', IA.texto);
+  if (foto) fd.append('foto', foto, 'foto.jpg');
+  fd.append('hoy', hoyISO());
+  fd.append('lugares', agruparLugares(itemsSeccion()).map(L2 => L2.nombre).join(', '));
+  const btn = document.querySelector('[data-acc=ia-completar]');
+  btn.disabled = true; btn.textContent = IA.audio ? '✨ Escuchando y completando…' : '✨ Completando…';
+  $('ia-estado').textContent = '';
+  try {
+    const { data, error } = await sb.functions.invoke('cargar-ia', { body: fd });
+    let res = data;
+    if (error) {
+      try { res = await error.context.json(); } catch (e) { res = { error: error.message }; }
+    }
+    if (!res || res.error) throw new Error(res?.error || 'Sin respuesta');
+    if (!F) return;
+    IA.transcripcion = res.transcripcion || '';
+    leerForm();
+    const n = aplicarIA(res.datos || {});
+    IA.mensaje = n ? `✓ Completé ${n} ${n === 1 ? 'campo' : 'campos'}. Revisá abajo y guardá.` : 'No encontré datos para completar. Probá contando un poco más.';
+    iaRedibujar(false);
+    if (F.it.datos.lugar && F.it.datos.lat == null) {
+      $('f-buscar-geo').value = [F.it.datos.lugar, F.it.datos.barrio].filter(Boolean).join(' ');
+      buscarGeo().then(() => { const r = $('f-geo-res'); if (r && F?.geoRes?.length) r.insertAdjacentHTML('afterbegin', '<span class="small muted">¿Es alguno de estos? Tocalo para guardar la ubicación.</span>'); });
+    }
+  } catch (e) {
+    btn.disabled = false; btn.textContent = '✨ Completar ficha';
+    $('ia-estado').textContent = navigator.onLine ? '⚠️ ' + (e.message || e) : '⚠️ Sin conexión';
+  }
+}
+
+// Pasa lo que devolvió la IA a la ficha. Solo pisa lo que la IA sí completó.
+function aplicarIA(r) {
+  const it = F.it, d = it.datos;
+  let n = 0;
+  const poner = (obj, k, v) => { if (v === null || v === undefined || v === '' || (Array.isArray(v) && !v.length)) return; obj[k] = v; n++; };
+  const nota10 = v => v == null ? null : Math.min(10, Math.max(1, Math.round(v * 2) / 2));
+  poner(it, 'titulo', r.plato);
+  poner(it, 'puntaje', nota10(r.puntaje));
+  if (r.fecha && /^\d{4}-\d{2}-\d{2}$/.test(r.fecha)) poner(it, 'fecha', r.fecha);
+  if (r.etiquetas?.length) { it.etiquetas = [...new Set([...(it.etiquetas || []), ...r.etiquetas])]; n++; }
+  if (r.notas) { it.notas = it.notas ? it.notas + '\n' + r.notas : r.notas; n++; }
+  for (const k of ['lugar', 'cocina', 'precio', 'personas', 'moneda', 'modalidad', 'app', 'conviene', 'volveria', 'momento', 'porcion', 'espera', 'con_quien', 'direccion', 'barrio'])
+    poner(d, k, r[k]);
+  for (const k of ['precio_calidad', 'atencion', 'ambiente']) poner(d, k, nota10(r[k]));
+  if (d.lugar) copiarLugarPrevio(d.lugar);
+  return n;
+}
+
+// Si el lugar ya estaba cargado, copia su ubicación y tipo de comida
+function copiarLugarPrevio(nombre) {
+  const L2 = agruparLugares(itemsSeccion()).find(l => norm(l.nombre) === norm(nombre));
+  if (!L2) return false;
+  const d = F.it.datos;
+  for (const k of ['cocina', 'direccion', 'barrio', 'maps_url']) if (!d[k] && L2[k]) d[k] = L2[k];
+  if (d.lat == null && L2.lat != null) { d.lat = L2.lat; d.lng = L2.lng; }
+  return true;
 }
 
 function dibujarForm() {
@@ -511,6 +623,16 @@ function dibujarForm() {
   abrirHoja(`
     <div class="hoja-top"><button class="link" data-acc="cancelar">Cancelar</button><h2>${F.esNuevo ? 'Nueva comida' : 'Editar'}</h2>
       <button class="link" data-acc="guardar">Guardar</button></div>
+
+    ${NUBE ? `<div class="bloque ia"><h3>✨ Completar con IA <span class="opc">(o cargalo a mano abajo)</span></h3>
+      <p class="small muted" style="margin:0 0 10px">Contá cómo fue: qué comiste, dónde, cuánto pagaste, qué puntaje le das, si volverías… La IA completa la ficha y vos revisás antes de guardar.</p>
+      <div class="btns"><button type="button" class="btn ia-rec ${IA.grabando ? 'grabando' : ''}" data-acc="ia-grabar">${IA.grabando ? '⏹️ Terminar' : IA.audio ? '🎙️ Volver a grabar' : '🎙️ Grabar audio'}</button></div>
+      <div class="small ia-estado" id="ia-audio">${IA.audio ? `✓ Audio grabado (${IA.seg} s) <button type="button" class="link small" data-acc="ia-borrar-audio">Borrar</button>` : ''}</div>
+      <textarea id="ia-texto" placeholder="…o escribilo acá" style="min-height:64px;margin-top:8px">${esc(IA.texto)}</textarea>
+      <button type="button" class="btn-primary ia-btn" data-acc="ia-completar" style="margin-top:10px">✨ Completar ficha</button>
+      <div class="small ia-estado" id="ia-estado">${IA.mensaje || ''}</div>
+      ${IA.transcripcion ? `<details class="small muted" style="margin-top:6px"><summary>Lo que entendió del audio</summary>${esc(IA.transcripcion)}</details>` : ''}
+    </div>` : ''}
 
     <div class="bloque"><h3>Fotos <span class="opc">(opcional)</span></h3>
       <div class="fotos" id="f-fotos"></div>
@@ -770,6 +892,9 @@ document.addEventListener('click', async e => {
     case 'guardar': guardarForm(); break;
     case 'foto': $('f-file').click(); break;
     case 'aca': estoyAca(); break;
+    case 'ia-grabar': iaGrabar(); break;
+    case 'ia-completar': iaCompletar(); break;
+    case 'ia-borrar-audio': IA.audio = null; IA.seg = 0; iaRedibujar(); break;
     case 'buscar-geo': buscarGeo(); break;
     case 'quitar-geo': delete F.it.datos.lat; delete F.it.datos.lng; if (MINI) { MINI.remove(); MINI = null; } actualizarUbicForm(); break;
     case 'editar': { const it = S.items.find(i => i.id === ds.id); cerrarHoja(); abrirForm(it, false); break; }

@@ -157,3 +157,10 @@ main{max-width:640px;margin:0 auto;padding:4px 16px 16px}
 .login-logo{font-size:64px}
 .login h1{margin:8px 0 4px}
 .login .btn-primary{margin-top:20px}
+
+/* Carga con IA */
+.bloque.ia{border-color:var(--accent);background:linear-gradient(180deg,var(--accent-soft),var(--card) 70%)}
+.ia-rec{flex:1}
+.ia-rec.grabando{background:var(--danger);color:#fff;border-color:var(--danger);animation:late 1.2s infinite}
+@keyframes late{50%{opacity:.75}}
+.ia-estado{margin-top:6px;min-height:1em}
