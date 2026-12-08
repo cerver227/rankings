@@ -1,0 +1,957 @@
+'use strict';
+// =====================================================================
+//  Mis Rankings — app para puntuar comidas (y más adelante películas, etc.)
+//  Con config.js completo usa Supabase (login Google, datos y fotos en la nube).
+//  Sin config, funciona en "modo local": todo queda guardado en este navegador.
+// =====================================================================
+
+const CFG = window.RANKINGS_CONFIG || {};
+const NUBE = !!(CFG.supabaseUrl && CFG.supabaseAnonKey);
+const sb = NUBE ? window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey) : null;
+const BUCKET = 'fotos';
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const hoyISO = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
+const num = v => (v === '' || v == null || isNaN(+v)) ? null : +v;
+const fmtNota = n => n == null ? '–' : (Math.round(n * 10) / 10).toString().replace('.', ',');
+const claseNota = n => n == null ? 's0' : n < 5 ? 's1' : n < 7 ? 's2' : n < 8.5 ? 's3' : 's4';
+const fmtFecha = iso => { if (!iso) return ''; const [y, m, d] = iso.split('-'); return `${+d}/${+m}/${y.slice(2)}`; };
+function fmtPrecio(n, moneda = 'ARS') {
+  if (n == null) return '–';
+  try { return new Intl.NumberFormat('es-AR', { style: 'currency', currency: moneda, maximumFractionDigits: 0 }).format(n); }
+  catch (e) { return '$' + Math.round(n).toLocaleString('es-AR'); }
+}
+function toast(msg, ms = 2600) {
+  const t = $('toast'); t.textContent = msg; t.classList.remove('hidden');
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.add('hidden'), ms);
+}
+
+// ---------- Secciones ----------
+// Cada sección es un tipo de cosa para puntuar. Por ahora solo Comidas está activa.
+const SECCIONES = [
+  { id: 'comidas', nombre: 'Comidas', emoji: '🍔', activa: true },
+  { id: 'peliculas', nombre: 'Películas', emoji: '🎬', activa: false },
+  { id: 'series', nombre: 'Series', emoji: '📺', activa: false },
+];
+
+// ---------- Opciones de Comidas ----------
+const MODALIDADES = [
+  { id: 'lugar', txt: 'Fui al lugar', ico: '🍽️' },
+  { id: 'delivery', txt: 'Delivery', ico: '🛵' },
+  { id: 'takeaway', txt: 'Take away', ico: '🥡' },
+];
+const CONVIENE = [
+  { id: 'lugar', txt: 'Ir al lugar' },
+  { id: 'delivery', txt: 'Pedir delivery' },
+  { id: 'igual', txt: 'Da igual' },
+];
+const VOLVERIA = [
+  { id: 'si', txt: 'Sí', ico: '👍' },
+  { id: 'quizas', txt: 'Tal vez', ico: '🤔' },
+  { id: 'no', txt: 'No', ico: '👎' },
+];
+const MOMENTOS = ['Desayuno', 'Almuerzo', 'Merienda', 'Cena', 'Picada'];
+const PORCIONES = ['Chica', 'Justa', 'Abundante'];
+const APPS = ['PedidosYa', 'Rappi', 'Directo al local', 'Otra'];
+const COCINAS_BASE = ['Hamburguesa', 'Pizza', 'Parrilla', 'Pastas', 'Sushi', 'Empanadas', 'Milanesa', 'Café / Brunch',
+  'Helado', 'Mexicana', 'Árabe', 'Peruana', 'China', 'Sándwich', 'Postre', 'Vegetariana'];
+const EMOJI_COCINA = { hamburguesa: '🍔', pizza: '🍕', parrilla: '🥩', pastas: '🍝', sushi: '🍣', empanadas: '🥟', milanesa: '🍖',
+  'cafe / brunch': '☕', helado: '🍦', mexicana: '🌮', arabe: '🧆', peruana: '🐟', china: '🥡', sandwich: '🥪', postre: '🍰', vegetariana: '🥗' };
+const emojiDe = it => EMOJI_COCINA[norm(it.datos?.cocina)] || '🍽️';
+const txtDe = (lista, id) => (lista.find(o => o.id === id) || {}).txt || '';
+
+// =====================================================================
+//  Almacenamiento: local (IndexedDB) o nube (Supabase)
+// =====================================================================
+const idb = (() => {
+  let dbp;
+  const db = () => dbp || (dbp = new Promise((res, rej) => {
+    const r = indexedDB.open('rankings', 1);
+    r.onupgradeneeded = () => { r.result.createObjectStore('items', { keyPath: 'id' }); r.result.createObjectStore('fotos'); };
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  }));
+  const tx = async (store, mode, fn) => {
+    const d = await db();
+    return new Promise((res, rej) => {
+      const t = d.transaction(store, mode); const req = fn(t.objectStore(store));
+      t.oncomplete = () => res(req && req.result); t.onerror = () => rej(t.error);
+    });
+  };
+  return {
+    all: s => tx(s, 'readonly', st => st.getAll()),
+    get: (s, k) => tx(s, 'readonly', st => st.get(k)),
+    put: (s, v, k) => tx(s, 'readwrite', st => k === undefined ? st.put(v) : st.put(v, k)),
+    del: (s, k) => tx(s, 'readwrite', st => st.delete(k)),
+  };
+})();
+
+let USER = null;
+const urlCache = new Map(); // archivo -> {url, vence}
+
+const store = NUBE ? {
+  async cargar() {
+    const filas = [];
+    for (let desde = 0; ; desde += 1000) {
+      const { data, error } = await sb.from('items').select('*').eq('borrado', false).range(desde, desde + 999);
+      if (error) throw error;
+      filas.push(...data);
+      if (data.length < 1000) break;
+    }
+    try { localStorage.setItem('rk.cache.' + USER.id, JSON.stringify(filas)); } catch (e) {}
+    return filas;
+  },
+  cache() { try { return JSON.parse(localStorage.getItem('rk.cache.' + USER.id) || '[]'); } catch (e) { return []; } },
+  async guardar(it) {
+    const { error } = await sb.from('items').upsert(limpiar(it));
+    if (error) throw error;
+  },
+  async borrar(it) {
+    const { error } = await sb.from('items').delete().eq('id', it.id);
+    if (error) throw error;
+    await this.borrarFotos(it.fotos || []);
+  },
+  async subirFoto(key, grande, chica) {
+    for (const [arch, blob] of [[key + '.jpg', grande], [key + '_t.jpg', chica]]) {
+      const { error } = await sb.storage.from(BUCKET).upload(arch, blob, { contentType: 'image/jpeg', upsert: true, cacheControl: '31536000' });
+      if (error) throw error;
+    }
+  },
+  async borrarFotos(keys) {
+    if (!keys.length) return;
+    await sb.storage.from(BUCKET).remove(keys.flatMap(k => [k + '.jpg', k + '_t.jpg'])).catch(() => {});
+  },
+  async urls(archivos) {
+    const ahora = Date.now(), faltan = archivos.filter(a => !(urlCache.get(a)?.vence > ahora));
+    for (let i = 0; i < faltan.length; i += 200) {
+      const { data } = await sb.storage.from(BUCKET).createSignedUrls(faltan.slice(i, i + 200), 60 * 60 * 24);
+      (data || []).forEach(d => d.signedUrl && urlCache.set(d.path, { url: d.signedUrl, vence: ahora + 23 * 3600e3 }));
+    }
+    return archivos.map(a => urlCache.get(a)?.url || '');
+  },
+  nuevaClave(itemId) { return `${USER.id}/${itemId}/${uid()}`; },
+} : {
+  async cargar() { return (await idb.all('items')).filter(i => !i.borrado); },
+  cache() { return []; },
+  async guardar(it) { await idb.put('items', limpiar(it)); },
+  async borrar(it) { await idb.del('items', it.id); await this.borrarFotos(it.fotos || []); },
+  async subirFoto(key, grande, chica) { await idb.put('fotos', grande, key + '.jpg'); await idb.put('fotos', chica, key + '_t.jpg'); },
+  async borrarFotos(keys) { for (const k of keys) { await idb.del('fotos', k + '.jpg'); await idb.del('fotos', k + '_t.jpg'); } },
+  async urls(archivos) {
+    return Promise.all(archivos.map(async a => {
+      if (urlCache.has(a)) return urlCache.get(a).url;
+      const blob = await idb.get('fotos', a); if (!blob) return '';
+      const url = URL.createObjectURL(blob); urlCache.set(a, { url }); return url;
+    }));
+  },
+  nuevaClave(itemId) { return `local/${itemId}/${uid()}`; },
+};
+
+// Deja solo las columnas que existen en la base
+function limpiar(it) {
+  const { id, seccion, titulo, puntaje, fecha, fotos, notas, etiquetas, datos, creado } = it;
+  const o = { id, seccion, titulo, puntaje, fecha, fotos: fotos || [], notas: notas || '', etiquetas: etiquetas || [], datos: datos || {} };
+  if (creado) o.creado = creado;
+  return o;
+}
+
+// Carga las fotos de los <img data-foto> que haya dentro de un elemento
+async function hidratarFotos(raiz) {
+  const imgs = [...raiz.querySelectorAll('img[data-foto]')];
+  if (!imgs.length) return;
+  const archivos = imgs.map(i => i.dataset.foto);
+  try {
+    const urls = await store.urls([...new Set(archivos)]);
+    const mapa = Object.fromEntries([...new Set(archivos)].map((a, i) => [a, urls[i]]));
+    imgs.forEach(i => { if (mapa[i.dataset.foto]) i.src = mapa[i.dataset.foto]; });
+  } catch (e) { /* sin conexión: quedan sin foto */ }
+}
+const fotoChica = k => k + '_t.jpg';
+const fotoGrande = k => k + '.jpg';
+
+// Achica una foto del celular: grande (máx 1600px) y miniatura (400px)
+async function prepararFoto(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image(); img.src = url; await img.decode();
+    const hacer = (max, q) => {
+      const r = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.naturalWidth * r); c.height = Math.round(img.naturalHeight * r);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      return new Promise(res => c.toBlob(res, 'image/jpeg', q));
+    };
+    return { grande: await hacer(1600, 0.82), chica: await hacer(420, 0.78) };
+  } finally { URL.revokeObjectURL(url); }
+}
+
+// =====================================================================
+//  Estado y vistas
+// =====================================================================
+const S = {
+  items: [], seccion: 'comidas', vista: 'lista', orden: localStorage.getItem('rk.orden') || 'puntaje',
+  q: '', modalidad: '', cocina: '', volveria: false,
+};
+const itemsSeccion = () => S.items.filter(i => i.seccion === S.seccion);
+
+function filtrados() {
+  const q = norm(S.q);
+  let l = itemsSeccion().filter(it => {
+    const d = it.datos || {};
+    if (S.modalidad && d.modalidad !== S.modalidad) return false;
+    if (S.cocina && norm(d.cocina) !== norm(S.cocina)) return false;
+    if (S.volveria && d.volveria !== 'si') return false;
+    if (q) {
+      const txt = norm([it.titulo, d.lugar, d.cocina, d.barrio, d.direccion, it.notas, d.con_quien, (it.etiquetas || []).join(' ')].join(' '));
+      if (!q.split(/\s+/).every(p => txt.includes(p))) return false;
+    }
+    return true;
+  });
+  const precioP = it => { const d = it.datos || {}; return d.precio == null ? null : d.precio / (d.personas || 1); };
+  const nulosAlFinal = (a, b, f, dir) => { const x = f(a), y = f(b); if (x == null && y == null) return 0; if (x == null) return 1; if (y == null) return -1; return dir * (x - y); };
+  const porFecha = (a, b) => (b.fecha || '').localeCompare(a.fecha || '') || (b.creado || '').localeCompare(a.creado || '');
+  const ord = {
+    puntaje: (a, b) => nulosAlFinal(a, b, i => i.puntaje, -1) || porFecha(a, b),
+    pc: (a, b) => nulosAlFinal(a, b, i => i.datos?.precio_calidad, -1) || nulosAlFinal(a, b, i => i.puntaje, -1),
+    fecha: porFecha,
+    barato: (a, b) => nulosAlFinal(a, b, precioP, 1),
+    caro: (a, b) => nulosAlFinal(a, b, precioP, -1),
+    az: (a, b) => (a.titulo || '').localeCompare(b.titulo || '', 'es'),
+  }[S.orden];
+  return l.sort(ord);
+}
+
+function cocinasUsadas() {
+  const vistas = new Map();
+  itemsSeccion().forEach(i => { const c = (i.datos?.cocina || '').trim(); if (c && !vistas.has(norm(c))) vistas.set(norm(c), c); });
+  return [...vistas.values()].sort((a, b) => a.localeCompare(b, 'es'));
+}
+
+function render() {
+  // Secciones
+  $('secciones').innerHTML = SECCIONES.map(s => `<button class="sec ${s.id === S.seccion ? 'on' : ''} ${s.activa ? '' : 'pronto'}" data-sec="${s.id}">
+    ${s.emoji} ${s.nombre}${s.activa ? '' : ' <small>pronto</small>'}</button>`).join('');
+
+  // Resumen
+  const todos = itemsSeccion();
+  const conNota = todos.filter(i => i.puntaje != null);
+  const prom = conNota.length ? conNota.reduce((s, i) => s + i.puntaje, 0) / conNota.length : null;
+  const lugares = new Set(todos.map(i => norm(i.datos?.lugar)).filter(Boolean)).size;
+  $('resumen').innerHTML = `<div><b>${todos.length}</b><span>comidas</span></div>
+    <div><b>${lugares}</b><span>lugares</span></div><div><b>${fmtNota(prom)}</b><span>promedio</span></div>`;
+
+  // Filtros
+  const cocinas = cocinasUsadas();
+  $('filtros').innerHTML =
+    `<button class="chip ${!S.modalidad ? 'on' : ''}" data-mod="">Todas</button>` +
+    MODALIDADES.map(m => `<button class="chip ${S.modalidad === m.id ? 'on' : ''}" data-mod="${m.id}">${m.ico} ${m.txt}</button>`).join('') +
+    `<span class="sep"></span><button class="chip ${S.volveria ? 'on' : ''}" data-volv="1">👍 Volvería</button>` +
+    (cocinas.length ? `<span class="sep"></span>` + cocinas.map(c => `<button class="chip ${norm(S.cocina) === norm(c) ? 'on' : ''}" data-coc="${esc(c)}">${esc(c)}</button>`).join('') : '');
+  $('orden').value = S.orden;
+
+  document.querySelectorAll('.vistas button').forEach(b => b.classList.toggle('on', b.dataset.v === S.vista));
+  ['lista', 'lugares', 'mapa'].forEach(v => $('v-' + v).classList.toggle('hidden', v !== S.vista));
+  $('orden').classList.toggle('hidden', S.vista === 'mapa');
+
+  if (S.vista === 'lista') renderLista();
+  if (S.vista === 'lugares') renderLugares();
+  if (S.vista === 'mapa') renderMapa();
+}
+
+function tarjeta(it) {
+  const d = it.datos || {};
+  const mod = MODALIDADES.find(m => m.id === d.modalidad);
+  const pp = d.precio != null ? d.precio / (d.personas || 1) : null;
+  const tags = [
+    mod ? `${mod.ico} ${mod.txt}` : '',
+    pp != null ? `<b>${fmtPrecio(pp, d.moneda)}</b>${d.personas > 1 ? ' c/u' : ''}` : '',
+    d.precio_calidad != null ? `P/C <b>${fmtNota(d.precio_calidad)}</b>` : '',
+    d.volveria ? (VOLVERIA.find(v => v.id === d.volveria) || {}).ico : '',
+    it.fecha ? fmtFecha(it.fecha) : '',
+  ].filter(Boolean);
+  const foto = it.fotos?.[0];
+  return `<button class="item" data-id="${esc(it.id)}">
+    <div class="thumb">${foto ? `<img data-foto="${esc(fotoChica(foto))}" alt="">` : emojiDe(it)}</div>
+    <div class="item-txt">
+      <div class="item-t">${esc(it.titulo || 'Sin nombre')}</div>
+      <div class="item-s">${esc([d.lugar, d.barrio].filter(Boolean).join(' · ') || d.cocina || '')}</div>
+      <div class="tags">${tags.map(t => `<span>${t}</span>`).join('')}</div>
+    </div>
+    <span class="nota ${claseNota(it.puntaje)}">${fmtNota(it.puntaje)}</span>
+  </button>`;
+}
+
+function vacio(icono, texto) { return `<div class="vacio"><span class="big">${icono}</span>${texto}</div>`; }
+
+function renderLista() {
+  const sec = SECCIONES.find(s => s.id === S.seccion);
+  if (!sec.activa) { $('v-lista').innerHTML = vacio(sec.emoji, `La sección ${sec.nombre} viene después.<br>Por ahora, a puntuar comidas.`); return; }
+  const l = filtrados();
+  $('v-lista').innerHTML = l.length ? `<div class="lista">${l.map(tarjeta).join('')}</div>`
+    : itemsSeccion().length ? vacio('🔍', 'Nada coincide con esa búsqueda o filtro.')
+    : vacio('🍽️', 'Todavía no puntuaste ninguna comida.<br>Tocá <b>＋</b> para agregar la primera.');
+  hidratarFotos($('v-lista'));
+}
+
+// Agrupa las comidas por lugar
+function agruparLugares(lista) {
+  const g = new Map();
+  lista.forEach(it => {
+    const d = it.datos || {}; const k = norm(d.lugar); if (!k) return;
+    if (!g.has(k)) g.set(k, { nombre: d.lugar, items: [] });
+    g.get(k).items.push(it);
+  });
+  const prom = (arr, f) => { const v = arr.map(f).filter(x => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+  const masComun = arr => { const c = {}; arr.filter(Boolean).forEach(x => c[x] = (c[x] || 0) + 1); return Object.entries(c).sort((a, b) => b[1] - a[1])[0]?.[0] || null; };
+  return [...g.values()].map(L => {
+    const its = L.items.sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''));
+    const conGeo = its.find(i => i.datos?.lat != null);
+    return {
+      ...L, items: its,
+      puntaje: prom(its, i => i.puntaje), pc: prom(its, i => i.datos?.precio_calidad),
+      precio: prom(its, i => i.datos?.precio != null ? i.datos.precio / (i.datos.personas || 1) : null),
+      moneda: its.find(i => i.datos?.moneda)?.datos.moneda || 'ARS',
+      conviene: masComun(its.map(i => i.datos?.conviene)), volveria: masComun(its.map(i => i.datos?.volveria)),
+      cocina: masComun(its.map(i => i.datos?.cocina)), barrio: its.find(i => i.datos?.barrio)?.datos.barrio || '',
+      ultima: its[0]?.fecha, foto: its.find(i => i.fotos?.length)?.fotos[0],
+      lat: conGeo?.datos.lat, lng: conGeo?.datos.lng, maps_url: its.find(i => i.datos?.maps_url)?.datos.maps_url,
+      direccion: its.find(i => i.datos?.direccion)?.datos.direccion || '',
+    };
+  });
+}
+
+function renderLugares() {
+  const ls = agruparLugares(filtrados());
+  const ord = {
+    puntaje: (a, b) => (b.puntaje ?? -1) - (a.puntaje ?? -1), pc: (a, b) => (b.pc ?? -1) - (a.pc ?? -1),
+    fecha: (a, b) => (b.ultima || '').localeCompare(a.ultima || ''), barato: (a, b) => (a.precio ?? 1e15) - (b.precio ?? 1e15),
+    caro: (a, b) => (b.precio ?? -1) - (a.precio ?? -1), az: (a, b) => a.nombre.localeCompare(b.nombre, 'es'),
+  }[S.orden];
+  ls.sort(ord);
+  $('v-lugares').innerHTML = ls.length ? `<div class="lista">${ls.map(L => `<button class="item" data-lugar="${esc(norm(L.nombre))}">
+      <div class="thumb">${L.foto ? `<img data-foto="${esc(fotoChica(L.foto))}" alt="">` : '📍'}</div>
+      <div class="item-txt">
+        <div class="item-t">${esc(L.nombre)}</div>
+        <div class="item-s">${esc([L.cocina, L.barrio].filter(Boolean).join(' · '))}</div>
+        <div class="tags"><span><b>${L.items.length}</b> ${L.items.length === 1 ? 'comida' : 'comidas'}</span>
+          ${L.precio != null ? `<span>~<b>${fmtPrecio(L.precio, L.moneda)}</b></span>` : ''}
+          ${L.pc != null ? `<span>P/C <b>${fmtNota(L.pc)}</b></span>` : ''}
+          ${L.conviene ? `<span>Conviene: ${esc(txtDe(CONVIENE, L.conviene).toLowerCase())}</span>` : ''}</div>
+      </div>
+      <span class="nota ${claseNota(L.puntaje)}">${fmtNota(L.puntaje)}</span></button>`).join('')}</div>`
+    : vacio('📍', 'Cuando cargues comidas con el nombre del lugar, acá vas a ver el ranking de lugares.');
+  hidratarFotos($('v-lugares'));
+}
+
+let MAPA = null, CAPA = null;
+function renderMapa() {
+  const conGeo = filtrados().filter(i => i.datos?.lat != null && i.datos?.lng != null);
+  $('mapa-vacio').classList.toggle('hidden', conGeo.length > 0);
+  $('mapa-vacio').innerHTML = 'Ninguna comida tiene ubicación todavía. Al cargar una, usá <b>📍 Estoy acá</b> o buscá el lugar.';
+  $('mapa').classList.toggle('hidden', !conGeo.length);
+  if (!conGeo.length || !window.L) return;
+  if (!MAPA) {
+    MAPA = L.map('mapa', { zoomControl: true });
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(MAPA);
+    CAPA = L.layerGroup().addTo(MAPA);
+  }
+  CAPA.clearLayers();
+  // Un pin por lugar (con el promedio), para no amontonar
+  const lugares = agruparLugares(conGeo);
+  const sueltos = conGeo.filter(i => !norm(i.datos?.lugar));
+  const pts = [];
+  lugares.forEach(L2 => {
+    const m = L.marker([L2.lat, L2.lng], { icon: L.divIcon({ className: '', html: `<div class="pin ${claseNota(L2.puntaje)}">${fmtNota(L2.puntaje)}</div>`, iconSize: [34, 26], iconAnchor: [17, 13] }) });
+    m.bindPopup(`<b>${esc(L2.nombre)}</b><br>${L2.items.length} ${L2.items.length === 1 ? 'comida' : 'comidas'} · prom. ${fmtNota(L2.puntaje)}<br><a href="#" class="pop-btn" data-lugar="${esc(norm(L2.nombre))}">Ver lugar →</a>`);
+    m.addTo(CAPA); pts.push([L2.lat, L2.lng]);
+  });
+  sueltos.forEach(it => {
+    const m = L.marker([it.datos.lat, it.datos.lng], { icon: L.divIcon({ className: '', html: `<div class="pin ${claseNota(it.puntaje)}">${fmtNota(it.puntaje)}</div>`, iconSize: [34, 26], iconAnchor: [17, 13] }) });
+    m.bindPopup(`<b>${esc(it.titulo)}</b><br><a href="#" class="pop-btn" data-id="${esc(it.id)}">Ver →</a>`);
+    m.addTo(CAPA); pts.push([it.datos.lat, it.datos.lng]);
+  });
+  setTimeout(() => {
+    MAPA.invalidateSize();
+    if (pts.length === 1) MAPA.setView(pts[0], 15); else MAPA.fitBounds(pts, { padding: [30, 30], maxZoom: 16 });
+  }, 30);
+}
+
+// =====================================================================
+//  Hoja: detalle de una comida
+// =====================================================================
+function abrirHoja(html) {
+  $('hoja-in').innerHTML = html; $('hoja').classList.remove('hidden'); $('hoja-in').scrollTop = 0;
+  document.body.classList.add('bloqueado');
+}
+function cerrarHoja() {
+  $('hoja').classList.add('hidden'); $('hoja-in').innerHTML = ''; document.body.classList.remove('bloqueado');
+  if (MINI) { MINI.remove(); MINI = null; }
+  F = null;
+}
+const linkMaps = d => d.maps_url || (d.lat != null ? `https://www.google.com/maps/search/?api=1&query=${d.lat},${d.lng}`
+  : d.lugar ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([d.lugar, d.direccion].filter(Boolean).join(' '))}` : '');
+const linkComoLlegar = d => d.lat != null ? `https://www.google.com/maps/dir/?api=1&destination=${d.lat},${d.lng}` : '';
+
+function verItem(id) {
+  const it = S.items.find(i => i.id === id); if (!it) return;
+  const d = it.datos || {};
+  const pp = d.precio != null && d.personas > 1 ? d.precio / d.personas : null;
+  const datos = [
+    ['Precio', d.precio != null ? fmtPrecio(d.precio, d.moneda) + (d.personas > 1 ? ` (${d.personas} pers. · ${fmtPrecio(pp, d.moneda)} c/u)` : '') : null],
+    ['Precio / calidad', d.precio_calidad != null ? fmtNota(d.precio_calidad) + ' / 10' : null],
+    ['Cómo fue', MODALIDADES.find(m => m.id === d.modalidad)?.txt + (d.modalidad === 'delivery' && d.app ? ` (${d.app})` : '')],
+    ['Conviene', txtDe(CONVIENE, d.conviene)],
+    ['¿Volvería?', d.volveria ? (VOLVERIA.find(v => v.id === d.volveria) || {}).ico + ' ' + txtDe(VOLVERIA, d.volveria) : null],
+    ['Tipo de comida', d.cocina],
+    ['Momento', d.momento],
+    ['Atención', d.atencion != null ? fmtNota(d.atencion) + ' / 10' : null],
+    ['Ambiente', d.ambiente != null ? fmtNota(d.ambiente) + ' / 10' : null],
+    ['Porción', d.porcion],
+    ['Espera', d.espera != null ? d.espera + ' min' : null],
+    ['Con quién', d.con_quien],
+    ['Fecha', it.fecha ? fmtFecha(it.fecha) : null],
+  ].filter(([, v]) => v && !String(v).startsWith('undefined'));
+  const fotos = it.fotos || [];
+  const maps = linkMaps(d), llegar = linkComoLlegar(d);
+  abrirHoja(`
+    <div class="hoja-top"><button class="link" data-acc="cerrar">Cerrar</button><h2></h2><button class="link" data-acc="editar" data-id="${esc(it.id)}">Editar</button></div>
+    ${fotos.length ? `<div class="carrusel ${fotos.length > 1 ? 'varias' : ''}">${fotos.map(k => `<img data-foto="${esc(fotoGrande(k))}" data-zoom="1" alt="">`).join('')}</div>` : ''}
+    <div class="det-cab"><div style="flex:1;min-width:0"><h2>${esc(it.titulo)}</h2>
+      <div class="muted">${esc([d.lugar, d.barrio].filter(Boolean).join(' · '))}</div></div>
+      <span class="nota ${claseNota(it.puntaje)}">${fmtNota(it.puntaje)}</span></div>
+    <div class="bloque"><div class="datos">${datos.map(([k, v]) => `<div><span>${k}</span><b>${esc(v)}</b></div>`).join('')}</div></div>
+    ${it.notas ? `<div class="bloque"><h3>Notas</h3><div class="notas-txt">${esc(it.notas)}</div></div>` : ''}
+    ${it.etiquetas?.length ? `<div class="bloque"><h3>Etiquetas</h3><div class="chips">${it.etiquetas.map(t => `<span class="chip">${esc(t)}</span>`).join('')}</div></div>` : ''}
+    ${(d.direccion || maps) ? `<div class="bloque"><h3>Ubicación</h3>${d.direccion ? `<div>${esc(d.direccion)}</div>` : ''}
+      ${d.lat != null ? `<div id="det-mapa" class="mini-mapa"></div>` : ''}
+      <div class="btns" style="margin-top:10px">${maps ? `<a class="btn" href="${esc(maps)}" target="_blank" rel="noopener">🗺️ Ver en Maps</a>` : ''}
+      ${llegar ? `<a class="btn" href="${esc(llegar)}" target="_blank" rel="noopener">🧭 Cómo llegar</a>` : ''}</div></div>` : ''}
+    <div class="btns">
+      ${d.lugar ? `<button class="btn" data-acc="otra" data-id="${esc(it.id)}">➕ Otra comida acá</button>` : ''}
+      <button class="btn peligro" data-acc="borrar" data-id="${esc(it.id)}">🗑️ Borrar</button>
+    </div>`);
+  hidratarFotos($('hoja-in'));
+  if (d.lat != null && window.L) setTimeout(() => {
+    const m = L.map('det-mapa', { zoomControl: false, attributionControl: false, dragging: false, scrollWheelZoom: false }).setView([d.lat, d.lng], 16);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(m);
+    L.marker([d.lat, d.lng], { icon: L.divIcon({ className: '', html: `<div class="pin ${claseNota(it.puntaje)}">${fmtNota(it.puntaje)}</div>`, iconSize: [34, 26], iconAnchor: [17, 13] }) }).addTo(m);
+    MINI = m;
+  }, 50);
+}
+
+function verLugar(clave) {
+  const L2 = agruparLugares(itemsSeccion()).find(l => norm(l.nombre) === clave); if (!L2) return;
+  const maps = linkMaps({ ...L2, lugar: L2.nombre });
+  abrirHoja(`
+    <div class="hoja-top"><button class="link" data-acc="cerrar">Cerrar</button><h2></h2><span style="width:50px"></span></div>
+    <div class="det-cab"><div style="flex:1;min-width:0"><h2>${esc(L2.nombre)}</h2>
+      <div class="muted">${esc([L2.cocina, L2.barrio].filter(Boolean).join(' · '))}</div></div>
+      <span class="nota ${claseNota(L2.puntaje)}">${fmtNota(L2.puntaje)}</span></div>
+    <div class="bloque"><div class="datos">
+      <div><span>Comidas puntuadas</span><b>${L2.items.length}</b></div>
+      <div><span>Precio promedio</span><b>${L2.precio != null ? fmtPrecio(L2.precio, L2.moneda) : '–'}</b></div>
+      <div><span>Precio / calidad</span><b>${fmtNota(L2.pc)}</b></div>
+      <div><span>Conviene</span><b>${esc(txtDe(CONVIENE, L2.conviene) || '–')}</b></div>
+      <div><span>¿Volvería?</span><b>${esc(txtDe(VOLVERIA, L2.volveria) || '–')}</b></div>
+      <div><span>Última vez</span><b>${fmtFecha(L2.ultima) || '–'}</b></div>
+    </div>${L2.direccion ? `<div class="small muted" style="margin-top:10px">${esc(L2.direccion)}</div>` : ''}
+    ${maps ? `<div class="btns" style="margin-top:10px"><a class="btn" href="${esc(maps)}" target="_blank" rel="noopener">🗺️ Ver en Maps</a>
+      ${L2.lat != null ? `<a class="btn" href="${esc(linkComoLlegar(L2))}" target="_blank" rel="noopener">🧭 Cómo llegar</a>` : ''}</div>` : ''}</div>
+    <div class="lista">${[...L2.items].sort((a, b) => (b.puntaje ?? -1) - (a.puntaje ?? -1)).map(tarjeta).join('')}</div>
+    <div class="btns" style="margin-top:12px"><button class="btn" data-acc="otra" data-id="${esc(L2.items[0].id)}">➕ Otra comida acá</button></div>`);
+  hidratarFotos($('hoja-in'));
+}
+
+async function borrarItem(id) {
+  const it = S.items.find(i => i.id === id); if (!it) return;
+  if (!confirm(`¿Borrar "${it.titulo}"${it.fotos?.length ? ' y sus fotos' : ''}? No se puede deshacer.`)) return;
+  try {
+    await store.borrar(it);
+    S.items = S.items.filter(i => i.id !== id);
+    cerrarHoja(); render(); toast('Borrado');
+  } catch (e) { toast('No se pudo borrar: ' + (e.message || e)); }
+}
+
+// =====================================================================
+//  Hoja: formulario (nuevo / editar)
+// =====================================================================
+let F = null;      // lo que se está editando
+let MINI = null;   // mapa chico del formulario o del detalle
+
+function escala(nombre, etiqueta, valor) {
+  const set = valor != null;
+  return `<div class="escala ${set ? 'set' : ''}" data-escala="${nombre}">
+    <div class="escala-top"><span class="lbl">${etiqueta}</span><button type="button" class="x" data-quitar="${nombre}">quitar</button>
+      <span class="nota chica ${claseNota(valor)}">${fmtNota(valor)}</span></div>
+    <input type="range" min="1" max="10" step="0.5" value="${set ? valor : 7}" data-esc="${nombre}"></div>`;
+}
+const chipsUna = (grupo, opciones, valor) => `<div class="chips" data-grupo="${grupo}">${opciones.map(o => {
+  const id = typeof o === 'string' ? o : o.id, txt = typeof o === 'string' ? o : (o.ico ? o.ico + ' ' : '') + o.txt;
+  return `<button type="button" class="chip ${valor === id ? 'on' : ''}" data-val="${esc(id)}">${esc(txt)}</button>`;
+}).join('')}</div>`;
+
+function nuevoItem(base) {
+  const d = base?.datos || {};
+  const lugarDatos = base ? { lugar: d.lugar, direccion: d.direccion, barrio: d.barrio, lat: d.lat, lng: d.lng, maps_url: d.maps_url, cocina: d.cocina } : {};
+  return { id: uid(), seccion: 'comidas', titulo: '', puntaje: null, fecha: hoyISO(), fotos: [], notas: '', etiquetas: [],
+    datos: { moneda: 'ARS', personas: 1, modalidad: 'lugar', ...lugarDatos } };
+}
+
+function abrirForm(it, esNuevo) {
+  F = { it: structuredClone(it), esNuevo, nuevas: [], quitadas: [], geoRes: [] };
+  dibujarForm();
+}
+
+function dibujarForm() {
+  const it = F.it, d = it.datos;
+  const lugaresPrevios = agruparLugares(itemsSeccion());
+  const cocinas = [...new Set([...cocinasUsadas(), ...COCINAS_BASE].map(c => c))];
+  abrirHoja(`
+    <div class="hoja-top"><button class="link" data-acc="cancelar">Cancelar</button><h2>${F.esNuevo ? 'Nueva comida' : 'Editar'}</h2>
+      <button class="link" data-acc="guardar">Guardar</button></div>
+
+    <div class="bloque"><h3>Fotos <span class="opc">(opcional)</span></h3>
+      <div class="fotos" id="f-fotos"></div>
+      <input type="file" id="f-file" accept="image/*" multiple class="hidden">
+    </div>
+
+    <div class="bloque"><h3>Qué comiste</h3>
+      <label class="lbl" for="f-titulo">Plato</label>
+      <input id="f-titulo" value="${esc(it.titulo)}" placeholder="Ej: Hamburguesa doble con cheddar" autocomplete="off">
+      <label class="lbl" for="f-lugar">Lugar</label>
+      <input id="f-lugar" value="${esc(d.lugar || '')}" placeholder="Nombre del lugar" list="dl-lugares" autocomplete="off">
+      <datalist id="dl-lugares">${lugaresPrevios.map(L2 => `<option value="${esc(L2.nombre)}">`).join('')}</datalist>
+      <label class="lbl">Tipo de comida</label>
+      <input id="f-cocina" value="${esc(d.cocina || '')}" placeholder="Ej: Pizza" list="dl-cocinas" autocomplete="off">
+      <datalist id="dl-cocinas">${cocinas.map(c => `<option value="${esc(c)}">`).join('')}</datalist>
+    </div>
+
+    <div class="bloque"><h3>Puntaje</h3>
+      <div class="puntaje-grande"><input type="range" id="f-puntaje" min="1" max="10" step="0.5" value="${it.puntaje ?? 7}">
+        <span class="nota ${claseNota(it.puntaje)}" id="f-puntaje-v">${fmtNota(it.puntaje)}</span></div>
+      <div class="small muted" id="f-puntaje-ayuda">${it.puntaje == null ? 'Mové la barra para puntuar (1 a 10).' : ''}</div>
+      ${escala('precio_calidad', 'Precio / calidad', d.precio_calidad)}
+    </div>
+
+    <div class="bloque"><h3>Precio <span class="opc">(opcional)</span></h3>
+      <div class="fila2">
+        <div><label class="lbl" for="f-precio">Cuánto pagaste</label><input id="f-precio" type="number" inputmode="decimal" min="0" value="${d.precio ?? ''}" placeholder="0"></div>
+        <div><label class="lbl" for="f-personas">Para cuántas personas</label><input id="f-personas" type="number" inputmode="numeric" min="1" value="${d.personas || 1}"></div>
+      </div>
+      <div class="fila2"><div><label class="lbl" for="f-moneda">Moneda</label>
+        <select id="f-moneda">${['ARS', 'USD', 'EUR', 'BRL', 'CLP', 'UYU'].map(m => `<option ${d.moneda === m ? 'selected' : ''}>${m}</option>`).join('')}</select></div>
+        <div><label class="lbl" for="f-fecha">Fecha</label><input id="f-fecha" type="date" value="${esc(it.fecha || '')}"></div></div>
+    </div>
+
+    <div class="bloque"><h3>Cómo fue</h3>
+      ${chipsUna('modalidad', MODALIDADES, d.modalidad)}
+      <div id="f-app-wrap" class="${d.modalidad === 'delivery' ? '' : 'hidden'}"><label class="lbl">Por dónde pediste</label>${chipsUna('app', APPS, d.app)}</div>
+      <label class="lbl">¿Qué conviene con este lugar?</label>${chipsUna('conviene', CONVIENE, d.conviene)}
+      <label class="lbl">¿Volverías?</label>${chipsUna('volveria', VOLVERIA, d.volveria)}
+    </div>
+
+    <div class="bloque"><h3>Ubicación <span class="opc">(opcional)</span></h3>
+      <div class="btns"><button type="button" class="btn" data-acc="aca">📍 Estoy acá</button></div>
+      <label class="lbl" for="f-buscar-geo">Buscar lugar o dirección</label>
+      <div class="barra"><input id="f-buscar-geo" placeholder="Ej: Av. Corrientes 1234, CABA" autocomplete="off">
+        <button type="button" class="btn" data-acc="buscar-geo">Buscar</button></div>
+      <div class="geo-res" id="f-geo-res"></div>
+      <label class="lbl" for="f-direccion">Dirección</label><input id="f-direccion" value="${esc(d.direccion || '')}" autocomplete="off">
+      <div class="fila2"><div><label class="lbl" for="f-barrio">Barrio / ciudad</label><input id="f-barrio" value="${esc(d.barrio || '')}" autocomplete="off"></div>
+        <div><label class="lbl" for="f-maps">Link de Google Maps</label><input id="f-maps" value="${esc(d.maps_url || '')}" placeholder="Pegalo acá" autocomplete="off"></div></div>
+      <div id="f-ubic-ok" class="ubic-ok"></div>
+      <div id="f-mapa" class="mini-mapa hidden"></div>
+    </div>
+
+    <div class="bloque"><h3>Más detalles <span class="opc">(todo opcional)</span></h3>
+      <label class="lbl">Momento</label>${chipsUna('momento', MOMENTOS, d.momento)}
+      ${escala('atencion', 'Atención', d.atencion)}
+      ${escala('ambiente', 'Ambiente', d.ambiente)}
+      <label class="lbl">Porción</label>${chipsUna('porcion', PORCIONES, d.porcion)}
+      <div class="fila2">
+        <div><label class="lbl" for="f-espera">Espera (minutos)</label><input id="f-espera" type="number" inputmode="numeric" min="0" value="${d.espera ?? ''}"></div>
+        <div><label class="lbl" for="f-con">Con quién</label><input id="f-con" value="${esc(d.con_quien || '')}" autocomplete="off"></div>
+      </div>
+      <label class="lbl" for="f-etiquetas">Etiquetas <span class="opc">(separadas por coma)</span></label>
+      <input id="f-etiquetas" value="${esc((it.etiquetas || []).join(', '))}" placeholder="Ej: sin TACC, picante, para ir con amigos" autocomplete="off">
+      <label class="lbl" for="f-notas">Notas</label>
+      <textarea id="f-notas" placeholder="Lo que quieras recordar: qué pedir, qué evitar, detalles…">${esc(it.notas || '')}</textarea>
+    </div>
+
+    <button class="btn-primary" data-acc="guardar">Guardar</button>`);
+  dibujarFotosForm();
+  actualizarUbicForm();
+}
+
+async function dibujarFotosForm() {
+  const it = F.it;
+  const viejas = (it.fotos || []).map(k => ({ k, img: `<img data-foto="${esc(fotoChica(k))}" alt="">` }));
+  const nuevas = F.nuevas.map(n => ({ k: n.key, img: `<img src="${n.preview}" alt="">` }));
+  $('f-fotos').innerHTML = [...viejas, ...nuevas].map(f => `<div class="foto">${f.img}<button type="button" class="quitar" data-quitar-foto="${esc(f.k)}" aria-label="Quitar foto">✕</button></div>`).join('')
+    + `<button type="button" class="foto agregar" data-acc="foto"><div><span>📷</span>Agregar</div></button>`;
+  hidratarFotos($('f-fotos'));
+}
+
+// Copia lo escrito en el formulario a F.it
+function leerForm() {
+  const it = F.it, d = it.datos;
+  it.titulo = $('f-titulo').value.trim();
+  d.lugar = $('f-lugar').value.trim();
+  d.cocina = $('f-cocina').value.trim();
+  d.precio = num($('f-precio').value);
+  d.personas = Math.max(1, parseInt($('f-personas').value) || 1);
+  d.moneda = $('f-moneda').value;
+  it.fecha = $('f-fecha').value || null;
+  d.direccion = $('f-direccion').value.trim();
+  d.barrio = $('f-barrio').value.trim();
+  d.maps_url = $('f-maps').value.trim();
+  d.espera = num($('f-espera').value);
+  d.con_quien = $('f-con').value.trim();
+  it.etiquetas = $('f-etiquetas').value.split(',').map(s => s.trim()).filter(Boolean);
+  it.notas = $('f-notas').value.trim();
+  for (const k of Object.keys(d)) if (d[k] === '' || d[k] == null) delete d[k];
+}
+
+async function guardarForm() {
+  leerForm();
+  const it = F.it;
+  if (!it.titulo) { toast('Poné qué comiste'); $('f-titulo').focus(); return; }
+  if (it.puntaje == null) { toast('Falta el puntaje'); $('f-puntaje').scrollIntoView({ block: 'center' }); return; }
+  const btns = document.querySelectorAll('[data-acc=guardar]'); btns.forEach(b => b.disabled = true);
+  try {
+    for (const n of F.nuevas) { await store.subirFoto(n.key, n.grande, n.chica); it.fotos.push(n.key); }
+    if (F.esNuevo) it.creado = new Date().toISOString();
+    await store.guardar(it);
+    await store.borrarFotos(F.quitadas);
+    const i = S.items.findIndex(x => x.id === it.id);
+    if (i >= 0) S.items[i] = it; else S.items.push(it);
+    F.nuevas.forEach(n => URL.revokeObjectURL(n.preview));
+    const eraNuevo = F.esNuevo;
+    cerrarHoja(); render();
+    toast(eraNuevo ? '¡Guardada!' : 'Cambios guardados');
+  } catch (e) {
+    btns.forEach(b => b.disabled = false);
+    toast(navigator.onLine ? 'No se pudo guardar: ' + (e.message || e) : 'Sin conexión: probá de nuevo cuando tengas internet', 4000);
+  }
+}
+
+// ---------- Ubicación ----------
+function parsearLinkMaps(u) {
+  if (!u) return null;
+  let m = u.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/) || u.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/) || u.match(/[?&](?:q|query|ll|destination)=(-?\d+\.\d+),\s*(-?\d+\.\d+)/);
+  return m ? { lat: +m[1], lng: +m[2] } : null;
+}
+
+function actualizarUbicForm() {
+  const d = F.it.datos;
+  const tiene = d.lat != null && d.lng != null;
+  $('f-ubic-ok').innerHTML = tiene ? '✓ Ubicación guardada en el mapa. Podés mover el pin o tocar el mapa para ajustarla. <button type="button" class="link small" data-acc="quitar-geo">Quitar</button>' : '';
+  $('f-mapa').classList.toggle('hidden', !tiene);
+  if (!tiene || !window.L) return;
+  setTimeout(() => {
+    if (!MINI) {
+      MINI = L.map('f-mapa', { attributionControl: false }).setView([d.lat, d.lng], 16);
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(MINI);
+      MINI._pin = L.marker([d.lat, d.lng], { draggable: true }).addTo(MINI);
+      MINI._pin.on('dragend', e => { const p = e.target.getLatLng(); F.it.datos.lat = +p.lat.toFixed(6); F.it.datos.lng = +p.lng.toFixed(6); });
+      MINI.on('click', e => { MINI._pin.setLatLng(e.latlng); F.it.datos.lat = +e.latlng.lat.toFixed(6); F.it.datos.lng = +e.latlng.lng.toFixed(6); });
+    } else { MINI.invalidateSize(); MINI.setView([d.lat, d.lng], 16); MINI._pin.setLatLng([d.lat, d.lng]); }
+  }, 40);
+}
+
+const barrioDe = a => a ? (a.suburb || a.neighbourhood || a.city_district || a.town || a.village || a.city || '') : '';
+const direccionDe = a => a ? [[a.road, a.house_number].filter(Boolean).join(' '), a.city || a.town || a.village || a.state].filter(Boolean).join(', ') : '';
+async function nominatim(path) {
+  const r = await fetch('https://nominatim.openstreetmap.org/' + path + '&format=jsonv2&addressdetails=1&accept-language=es');
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+
+function ponerUbicacion(lat, lng, info) {
+  const d = F.it.datos;
+  d.lat = +(+lat).toFixed(6); d.lng = +(+lng).toFixed(6);
+  if (info) {
+    const a = info.address;
+    if (!$('f-direccion').value.trim()) $('f-direccion').value = direccionDe(a) || info.display_name || '';
+    if (!$('f-barrio').value.trim()) $('f-barrio').value = barrioDe(a);
+    // Si es un local (restaurante, bar, etc.) y no escribiste el nombre, lo completa
+    if (info.name && !$('f-lugar').value.trim() && ['amenity', 'shop', 'tourism', 'leisure'].includes(info.category)) $('f-lugar').value = info.name;
+  }
+  actualizarUbicForm();
+}
+
+function estoyAca() {
+  if (!navigator.geolocation) { toast('Este dispositivo no da la ubicación'); return; }
+  toast('Buscando tu ubicación…', 8000);
+  navigator.geolocation.getCurrentPosition(async p => {
+    const { latitude: lat, longitude: lng } = p.coords;
+    F.posicion = { lat, lng };
+    let info = null;
+    try { info = await nominatim(`reverse?lat=${lat}&lon=${lng}&zoom=18`); } catch (e) {}
+    if (!F) return;
+    ponerUbicacion(lat, lng, info);
+    toast('Ubicación agregada');
+  }, err => toast(err.code === 1 ? 'No diste permiso de ubicación' : 'No se pudo obtener la ubicación'), { enableHighAccuracy: true, timeout: 15000 });
+}
+
+async function buscarGeo() {
+  const q = $('f-buscar-geo').value.trim() || [$('f-lugar').value, $('f-barrio').value].filter(Boolean).join(' ');
+  if (!q) { toast('Escribí un lugar o dirección'); return; }
+  $('f-geo-res').innerHTML = '<span class="small muted">Buscando…</span>';
+  try {
+    let extra = '';
+    const p = F.posicion || (F.it.datos.lat != null ? { lat: F.it.datos.lat, lng: F.it.datos.lng } : null);
+    if (p) extra = `&viewbox=${p.lng - 0.3},${p.lat + 0.3},${p.lng + 0.3},${p.lat - 0.3}`;
+    const res = await nominatim(`search?q=${encodeURIComponent(q)}&limit=6${extra}`);
+    if (!F) return;
+    F.geoRes = res;
+    $('f-geo-res').innerHTML = res.length ? res.map((r, i) => `<button type="button" data-geo="${i}"><b>${esc(r.name || direccionDe(r.address) || r.display_name.split(',')[0])}</b>
+      <span class="small muted">${esc(r.display_name)}</span></button>`).join('')
+      : '<span class="small muted">No encontré nada. Probá con la dirección, o pegá el link de Google Maps.</span>';
+  } catch (e) { $('f-geo-res').innerHTML = '<span class="small muted">No se pudo buscar (¿sin conexión?).</span>'; }
+}
+
+// =====================================================================
+//  Eventos
+// =====================================================================
+document.addEventListener('click', async e => {
+  const t = e.target.closest('button, a, img[data-zoom]');
+  if (!t) return;
+  const ds = t.dataset;
+
+  if (ds.sec) {
+    const s = SECCIONES.find(x => x.id === ds.sec);
+    if (!s.activa) { toast(`${s.emoji} ${s.nombre}: la armamos cuando terminemos Comidas`); return; }
+    S.seccion = s.id; render(); return;
+  }
+  if (ds.v) { S.vista = ds.v; render(); return; }
+  if (ds.mod !== undefined) { S.modalidad = ds.mod; render(); return; }
+  if (ds.volv) { S.volveria = !S.volveria; render(); return; }
+  if (ds.coc !== undefined) { S.cocina = norm(S.cocina) === norm(ds.coc) ? '' : ds.coc; render(); return; }
+  if (ds.zoom) { $('visor-img').src = t.src; $('visor').classList.remove('hidden'); return; }
+  if (t.classList.contains('pop-btn')) { e.preventDefault(); if (ds.lugar) verLugar(ds.lugar); else verItem(ds.id); return; }
+
+  // Dentro del formulario
+  if (F && t.closest('#hoja')) {
+    const grupo = t.closest('[data-grupo]');
+    if (grupo && ds.val !== undefined) {
+      const g = grupo.dataset.grupo, actual = F.it.datos[g];
+      F.it.datos[g] = actual === ds.val ? null : ds.val;   // tocar de nuevo = sacar
+      grupo.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c.dataset.val === F.it.datos[g]));
+      if (g === 'modalidad') $('f-app-wrap').classList.toggle('hidden', F.it.datos.modalidad !== 'delivery');
+      return;
+    }
+    if (ds.quitar) {
+      F.it.datos[ds.quitar] = null;
+      const w = document.querySelector(`[data-escala="${ds.quitar}"]`); w.classList.remove('set');
+      const n = w.querySelector('.nota'); n.className = 'nota chica s0'; n.textContent = '–'; return;
+    }
+    if (ds.quitarFoto) {
+      const k = ds.quitarFoto;
+      if (F.it.fotos.includes(k)) { F.it.fotos = F.it.fotos.filter(x => x !== k); F.quitadas.push(k); }
+      else F.nuevas = F.nuevas.filter(n => n.key !== k);
+      dibujarFotosForm(); return;
+    }
+    if (ds.geo !== undefined) {
+      const r = F.geoRes[+ds.geo];
+      $('f-geo-res').innerHTML = '';
+      if (r.name && !$('f-lugar').value.trim()) $('f-lugar').value = r.name;
+      $('f-direccion').value = direccionDe(r.address) || r.display_name;
+      $('f-barrio').value = barrioDe(r.address) || $('f-barrio').value;
+      ponerUbicacion(r.lat, r.lon, null); return;
+    }
+  }
+
+  switch (ds.acc) {
+    case 'cerrar': cerrarHoja(); break;
+    case 'cancelar': F.nuevas.forEach(n => URL.revokeObjectURL(n.preview)); cerrarHoja(); break;
+    case 'guardar': guardarForm(); break;
+    case 'foto': $('f-file').click(); break;
+    case 'aca': estoyAca(); break;
+    case 'buscar-geo': buscarGeo(); break;
+    case 'quitar-geo': delete F.it.datos.lat; delete F.it.datos.lng; if (MINI) { MINI.remove(); MINI = null; } actualizarUbicForm(); break;
+    case 'editar': { const it = S.items.find(i => i.id === ds.id); cerrarHoja(); abrirForm(it, false); break; }
+    case 'borrar': borrarItem(ds.id); break;
+    case 'otra': { const it = S.items.find(i => i.id === ds.id); cerrarHoja(); abrirForm(nuevoItem(it), true); break; }
+  }
+  if (ds.id && t.classList.contains('item')) { if (F) return; verItem(ds.id); }
+  if (ds.lugar && t.classList.contains('item')) verLugar(ds.lugar);
+});
+
+document.addEventListener('input', e => {
+  const t = e.target;
+  if (!F) return;
+  if (t.id === 'f-puntaje') {
+    F.it.puntaje = +t.value;
+    const v = $('f-puntaje-v'); v.textContent = fmtNota(F.it.puntaje); v.className = 'nota ' + claseNota(F.it.puntaje);
+    $('f-puntaje-ayuda').textContent = '';
+  }
+  if (t.dataset.esc) {
+    const n = t.dataset.esc; F.it.datos[n] = +t.value;
+    const w = t.closest('.escala'); w.classList.add('set');
+    const b = w.querySelector('.nota'); b.textContent = fmtNota(+t.value); b.className = 'nota chica ' + claseNota(+t.value);
+  }
+  if (t.id === 'f-maps') {
+    const p = parsearLinkMaps(t.value);
+    if (p) ponerUbicacion(p.lat, p.lng, null);
+  }
+});
+// Un toque en la barra (sin arrastrar) también cuenta como puntaje
+document.addEventListener('change', e => { if (F && e.target.id === 'f-puntaje' && F.it.puntaje == null) e.target.dispatchEvent(new Event('input', { bubbles: true })); });
+document.addEventListener('pointerup', e => {
+  const t = e.target;
+  if (!F || !(t instanceof HTMLInputElement) || t.type !== 'range') return;
+  setTimeout(() => t.dispatchEvent(new Event('input', { bubbles: true })), 0);
+});
+
+document.addEventListener('change', async e => {
+  if (e.target.id === 'f-file' && F) {
+    const files = [...e.target.files]; e.target.value = '';
+    toast(files.length > 1 ? 'Preparando fotos…' : 'Preparando foto…');
+    for (const f of files) {
+      try {
+        const { grande, chica } = await prepararFoto(f);
+        if (!F) return;
+        F.nuevas.push({ key: store.nuevaClave(F.it.id), grande, chica, preview: URL.createObjectURL(chica) });
+      } catch (err) { toast('No se pudo leer una de las fotos'); }
+    }
+    dibujarFotosForm();
+  }
+  // Elegir un lugar ya cargado copia su ubicación y tipo de comida
+  if (e.target.id === 'f-lugar' && F) {
+    const L2 = agruparLugares(itemsSeccion()).find(l => norm(l.nombre) === norm(e.target.value));
+    if (!L2) return;
+    const d = F.it.datos;
+    if (!$('f-cocina').value && L2.cocina) $('f-cocina').value = L2.cocina;
+    if (!$('f-direccion').value && L2.direccion) $('f-direccion').value = L2.direccion;
+    if (!$('f-barrio').value && L2.barrio) $('f-barrio').value = L2.barrio;
+    if (!$('f-maps').value && L2.maps_url) $('f-maps').value = L2.maps_url;
+    if (d.lat == null && L2.lat != null) { d.lat = L2.lat; d.lng = L2.lng; actualizarUbicForm(); }
+  }
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.id === 'f-buscar-geo') { e.preventDefault(); buscarGeo(); }
+  if (e.key === 'Escape') {
+    if (!$('visor').classList.contains('hidden')) $('visor').classList.add('hidden');
+    else if (!$('menu').classList.contains('hidden')) $('menu').classList.add('hidden');
+    else if (!$('hoja').classList.contains('hidden') && !F) cerrarHoja();
+  }
+});
+
+$('hoja').addEventListener('click', e => { if (e.target === $('hoja') && !F) cerrarHoja(); });
+$('visor').onclick = () => $('visor').classList.add('hidden');
+$('btn-nuevo').onclick = () => {
+  if (!SECCIONES.find(s => s.id === S.seccion).activa) { S.seccion = 'comidas'; render(); }
+  abrirForm(nuevoItem(), true);
+};
+$('buscar').addEventListener('input', e => { S.q = e.target.value; render(); });
+$('orden').addEventListener('change', e => { S.orden = e.target.value; localStorage.setItem('rk.orden', S.orden); render(); });
+
+// ---------- Menú ----------
+$('btn-menu').onclick = e => {
+  e.stopPropagation();
+  const m = $('menu');
+  if (!m.classList.contains('hidden')) { m.classList.add('hidden'); return; }
+  m.innerHTML = `<div class="info">${NUBE ? esc(USER?.email || '') : 'Modo local: los datos quedan solo en este navegador'}</div>
+    <button data-m="csv">📄 Exportar planilla (CSV)</button>
+    <button data-m="json">💾 Descargar copia de seguridad</button>
+    ${NUBE ? `<button data-m="recargar">🔄 Volver a cargar</button><button data-m="salir">🚪 Cerrar sesión</button>` : ''}`;
+  m.classList.remove('hidden');
+};
+document.addEventListener('click', e => {
+  const m = $('menu');
+  if (m.classList.contains('hidden') || e.target.closest('#btn-menu')) return;
+  const b = e.target.closest('#menu button');
+  if (!e.target.closest('#menu') || b) m.classList.add('hidden');
+  if (!b) return;
+  ({ csv: exportarCSV, json: exportarJSON, recargar: cargar, salir })[b.dataset.m]?.();
+});
+
+function descargar(nombre, texto, tipo) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([texto], { type: tipo })); a.download = nombre; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+function exportarCSV() {
+  const cols = [['Fecha', i => i.fecha], ['Plato', i => i.titulo], ['Lugar', i => i.datos.lugar], ['Tipo', i => i.datos.cocina],
+    ['Puntaje', i => i.puntaje], ['Precio/calidad', i => i.datos.precio_calidad], ['Precio', i => i.datos.precio], ['Moneda', i => i.datos.moneda],
+    ['Personas', i => i.datos.personas], ['Cómo fue', i => txtDe(MODALIDADES, i.datos.modalidad)], ['App', i => i.datos.app],
+    ['Conviene', i => txtDe(CONVIENE, i.datos.conviene)], ['Volvería', i => txtDe(VOLVERIA, i.datos.volveria)], ['Momento', i => i.datos.momento],
+    ['Atención', i => i.datos.atencion], ['Ambiente', i => i.datos.ambiente], ['Porción', i => i.datos.porcion], ['Espera (min)', i => i.datos.espera],
+    ['Con quién', i => i.datos.con_quien], ['Dirección', i => i.datos.direccion], ['Barrio', i => i.datos.barrio], ['Lat', i => i.datos.lat], ['Lng', i => i.datos.lng],
+    ['Etiquetas', i => (i.etiquetas || []).join(', ')], ['Notas', i => i.notas], ['Fotos', i => (i.fotos || []).length]];
+  const celda = v => { if (v == null) return ''; const s = typeof v === 'number' ? String(v).replace('.', ',') : String(v); return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  const filas = filtrados().map(i => cols.map(([, f]) => celda(f({ ...i, datos: i.datos || {} }))).join(';'));
+  descargar(`comidas-${hoyISO()}.csv`, '﻿' + [cols.map(c => c[0]).join(';'), ...filas].join('\r\n'), 'text/csv;charset=utf-8');
+}
+function exportarJSON() {
+  descargar(`rankings-copia-${hoyISO()}.json`, JSON.stringify({ app: 'Mis Rankings', fecha: new Date().toISOString(), items: S.items.map(limpiar) }, null, 1), 'application/json');
+  toast('Copia descargada (los datos, sin las fotos)');
+}
+
+// =====================================================================
+//  Arranque y sesión
+// =====================================================================
+async function cargar() {
+  try {
+    S.items = await store.cargar();
+    $('aviso').classList.add('hidden');
+  } catch (e) {
+    S.items = store.cache();
+    $('aviso').textContent = 'Sin conexión: estás viendo lo último que se cargó. Para agregar o editar necesitás internet.';
+    $('aviso').classList.remove('hidden');
+  }
+  render();
+}
+
+async function salir() {
+  try { localStorage.removeItem('rk.cache.' + USER.id); localStorage.removeItem('rk.ultimoUsuario'); } catch (e) {}
+  await sb.auth.signOut().catch(() => {});
+  location.reload();
+}
+
+function mostrarLogin(msg) {
+  $('login').classList.remove('hidden');
+  $('login-err').classList.toggle('hidden', !msg); $('login-err').textContent = msg || '';
+}
+
+function iniciarSesion(user) {
+  USER = user;
+  try { localStorage.setItem('rk.ultimoUsuario', JSON.stringify({ id: user.id, email: user.email })); } catch (e) {}
+  $('login').classList.add('hidden');
+  cargar();
+}
+
+$('btn-google').onclick = () => sb.auth.signInWithOAuth({ provider: 'google',
+  options: { redirectTo: location.origin + location.pathname, queryParams: { prompt: 'select_account' } } });
+
+(async function inicio() {
+  render();
+  if (!NUBE) {
+    $('aviso').innerHTML = '<b>Modo local:</b> lo que cargues queda solo en este navegador.';
+    $('aviso').classList.remove('hidden');
+    S.items = await store.cargar(); render();
+    return;
+  }
+  const params = new URLSearchParams(location.search + '&' + location.hash.slice(1));
+  const errDesc = params.get('error_description');
+  if (errDesc) {
+    history.replaceState(null, '', location.pathname);
+    mostrarLogin(/autorizad|database error|saving new user/i.test(errDesc) ? 'Esa cuenta de Google no tiene acceso a esta app.' : 'No se pudo entrar: ' + errDesc);
+    return;
+  }
+  let session = null, fallo = false;
+  try { const r = await sb.auth.getSession(); session = r.data.session; fallo = !!r.error; } catch (e) { fallo = true; }
+  if (session) iniciarSesion(session.user);
+  else {
+    let ultimo = null; try { ultimo = JSON.parse(localStorage.getItem('rk.ultimoUsuario') || 'null'); } catch (e) {}
+    if (ultimo && (fallo || !navigator.onLine)) iniciarSesion(ultimo); else mostrarLogin();
+  }
+  sb.auth.onAuthStateChange((ev, s) => {
+    if (ev === 'SIGNED_IN' && s && (!USER || USER.id !== s.user.id)) iniciarSesion(s.user);
+  });
+})();
+
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});

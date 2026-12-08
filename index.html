@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#c2410c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Rankings">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="estilos.css">
+<title>Mis Rankings</title>
+</head>
+<body>
+
+<!-- Pantalla de entrada (solo en modo nube) -->
+<div id="login" class="login hidden">
+  <div class="login-box">
+    <div class="login-logo">🏆</div>
+    <h1>Mis Rankings</h1>
+    <p class="muted">Tus puntajes de comidas, películas y lo que quieras.</p>
+    <button id="btn-google" class="btn-primary">Entrar con Google</button>
+    <p id="login-err" class="err hidden"></p>
+  </div>
+</div>
+
+<header class="top">
+  <div class="top-row">
+    <h1>Mis Rankings</h1>
+    <button id="btn-menu" class="icon-btn" aria-label="Menú">⋯</button>
+  </div>
+  <nav class="secciones" id="secciones"></nav>
+</header>
+
+<main id="app">
+  <div id="aviso" class="aviso hidden"></div>
+
+  <div class="resumen" id="resumen"></div>
+
+  <div class="vistas" role="tablist">
+    <button data-v="lista" class="on">Lista</button>
+    <button data-v="lugares">Lugares</button>
+    <button data-v="mapa">Mapa</button>
+  </div>
+
+  <div class="barra">
+    <input id="buscar" type="search" placeholder="Buscar plato, lugar, cocina, nota…" autocomplete="off">
+    <select id="orden" aria-label="Ordenar">
+      <option value="puntaje">Mejor puntaje</option>
+      <option value="pc">Mejor precio/calidad</option>
+      <option value="fecha">Más recientes</option>
+      <option value="barato">Más baratos</option>
+      <option value="caro">Más caros</option>
+      <option value="az">A–Z</option>
+    </select>
+  </div>
+  <div class="filtros" id="filtros"></div>
+
+  <section id="v-lista"></section>
+  <section id="v-lugares" class="hidden"></section>
+  <section id="v-mapa" class="hidden"><div id="mapa"></div><p id="mapa-vacio" class="vacio hidden"></p></section>
+</main>
+
+<button id="btn-nuevo" class="fab" aria-label="Agregar">＋</button>
+
+<!-- Hojas (formulario, detalle, lugar) -->
+<div id="hoja" class="hoja hidden" role="dialog" aria-modal="true"><div class="hoja-in" id="hoja-in"></div></div>
+<div id="visor" class="visor hidden"><img id="visor-img" alt=""></div>
+<div id="menu" class="menu hidden"></div>
+<div id="toast" class="toast hidden"></div>
+
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
