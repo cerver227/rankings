@@ -22,6 +22,7 @@ const PROPS: Record<string, unknown> = {
   lugar: N('string'),
   cocina: N('string'),
   puntaje: N('number'),
+  calidad: N('number'),
   precio_calidad: N('number'),
   precio: N('number'),
   personas: N('integer'),
@@ -51,7 +52,8 @@ Reglas:
 - plato: nombre corto y claro del plato (ej: "Hamburguesa doble cheddar"). Si comió varias cosas, el plato principal; lo demás va en notas.
 - lugar: nombre del local. Si coincide con uno de los "lugares ya cargados", usá exactamente esa escritura.
 - cocina: tipo de comida en una o dos palabras (Hamburguesa, Pizza, Parrilla, Pastas, Sushi, Empanadas, Milanesa, Café / Brunch, Helado, Mexicana, Árabe, Peruana, China, Sándwich, Postre, Vegetariana u otra).
-- Puntajes (puntaje, precio_calidad, atencion, ambiente) de 1 a 10, con medios puntos como máximo. "un 8 y medio" = 8.5. Si da una opinión clara sin número ("espectacular", "malísimo", "zafa"), podés traducirla a un puntaje aproximado solo para "puntaje"; para los otros, solo si hay número o una opinión muy explícita.
+- calidad: qué tan buena/rica estuvo la comida en sí, SIN tener en cuenta lo que costó. precio_calidad: si valió lo que pagó (algo rico pero carísimo tiene calidad alta y precio_calidad baja). No los confundas ni copies uno en el otro.
+- Puntajes (puntaje, calidad, precio_calidad, atencion, ambiente) de 1 a 10, con medios puntos como máximo. "un 8 y medio" = 8.5. Si da una opinión clara sin número ("espectacular", "malísimo", "zafa"), podés traducirla a un puntaje aproximado solo para "puntaje"; para los otros, solo si hay número o una opinión muy explícita.
 - precio: el total que pagó, como número. "24 lucas" o "24 mil" = 24000; "una luca" = 1000. personas: entre cuántos se pagó ese total ("entre los dos" = 2). Moneda ARS salvo que diga otra (dólares = USD, reales = BRL, etc.).
 - modalidad: "lugar" si comió en el local, "delivery" si lo pidió, "takeaway" si lo fue a buscar. app: por dónde pidió el delivery.
 - conviene: si dice que conviene ir al local, pedir delivery o que da igual.
