@@ -874,6 +874,12 @@ async function resolverLinkCorto(u) {
   } catch (e) { if (ok) ok.innerHTML = '<span class="small muted">⚠️ No pude leer ese link: ' + esc(e.message || e) + '</span>'; }
 }
 
+function usarPuntoFoto(p, aviso) {
+  F.fotoGeo = p;
+  if (F.it.datos.lat == null && F.it.datos.modalidad !== 'delivery') { ponerUbicacion(p.lat, p.lng, null); F.ubicDeFoto = true; }
+  if (F.ubicDeFoto && $('f-lugar').value.trim()) autoLugar(); else toast(aviso, 3500);
+}
+
 // Busca el lugar en el mapa y, si está claro cuál es, lo elige solo (sin otra llamada a la IA)
 async function autoLugar() {
   const d = F.it.datos, lugar = $('f-lugar').value.trim();
@@ -915,35 +921,51 @@ async function autoLugar() {
 }
 
 // Ubicación GPS guardada dentro de la foto (si el celular la dejó). Se lee del archivo original, antes de achicarlo.
-async function gpsDeFoto(file) {
+async function metaDeFoto(file) {
   try {
     const b = new DataView(await file.slice(0, 256 * 1024).arrayBuffer());
     if (b.getUint16(0) !== 0xFFD8) return null;
     let o = 2;
     while (o + 10 < b.byteLength) {
       const m = b.getUint16(o), len = b.getUint16(o + 2);
-      if (m === 0xFFE1 && b.getUint32(o + 4) === 0x45786966) return leerGPS(b, o + 10);
-      if ((m & 0xFF00) !== 0xFF00 || m === 0xFFDA) return null;
+      if (m === 0xFFE1 && b.getUint32(o + 4) === 0x45786966) return leerExif(b, o + 10);
+      if ((m & 0xFF00) !== 0xFF00 || m === 0xFFDA) return {};
       o += 2 + len;
     }
   } catch (e) {}
-  return null;
+  return {};
 }
-function leerGPS(b, t) {
+function leerExif(b, t) {
   const le = b.getUint16(t) === 0x4949;
   const u16 = p => b.getUint16(t + p, le), u32 = p => b.getUint32(t + p, le);
   const tags = ifd => { const n = u16(ifd), r = {}; for (let k = 0; k < n; k++) { const e = ifd + 2 + k * 12; r[u16(e)] = e; } return r; };
-  const ifd0 = tags(u32(4));
-  if (!ifd0[0x8825]) return null;
-  const g = tags(u32(ifd0[0x8825] + 8));
-  if (!g[2] || !g[4]) return null;
-  const grados = e => { const off = u32(e + 8); const v = k => u32(off + k * 8) / (u32(off + k * 8 + 4) || 1); return v(0) + v(1) / 60 + v(2) / 3600; };
-  const ref = e => String.fromCharCode(b.getUint8(t + e + 8));
-  let lat = grados(g[2]), lng = grados(g[4]);
-  if (g[1] && ref(g[1]) === 'S') lat = -lat;
-  if (g[3] && ref(g[3]) === 'W') lng = -lng;
-  if (!lat || !lng || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
-  return { lat, lng };
+  const ifd0 = tags(u32(4)), out = {};
+  // Hora en que se sacó (DateTimeOriginal, hora local del celular)
+  try {
+    const ex = ifd0[0x8769] ? tags(u32(ifd0[0x8769] + 8)) : {};
+    const e = ex[0x9003] || ifd0[0x0132];
+    if (e) {
+      const off = u32(e + 8); let txt = '';
+      for (let k = 0; k < 19; k++) txt += String.fromCharCode(b.getUint8(t + off + k));
+      const m = txt.match(/^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})/);
+      if (m) out.cuando = new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime();
+    }
+  } catch (e) {}
+  // Ubicación GPS
+  try {
+    if (ifd0[0x8825]) {
+      const g = tags(u32(ifd0[0x8825] + 8));
+      if (g[2] && g[4]) {
+        const grados = e => { const off = u32(e + 8); const v = k => u32(off + k * 8) / (u32(off + k * 8 + 4) || 1); return v(0) + v(1) / 60 + v(2) / 3600; };
+        const ref = e => String.fromCharCode(b.getUint8(t + e + 8));
+        let lat = grados(g[2]), lng = grados(g[4]);
+        if (g[1] && ref(g[1]) === 'S') lat = -lat;
+        if (g[3] && ref(g[3]) === 'W') lng = -lng;
+        if (lat && lng && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) out.gps = { lat, lng };
+      }
+    }
+  } catch (e) {}
+  return out;
 }
 
 function elegirGeo(i) {
@@ -1226,9 +1248,9 @@ document.addEventListener('change', async e => {
   if (e.target.id === 'f-file' && F) {
     const files = [...e.target.files]; e.target.value = '';
     toast(files.length > 1 ? 'Preparando fotos…' : 'Preparando foto…');
-    let gps = null;
+    let gps = null, cuando = null;
     for (const f of files) {
-      if (!F.fotoGeo && !gps) gps = await gpsDeFoto(f);
+      if (!F.fotoGeo && !gps) { const m = await metaDeFoto(f); gps = m.gps || null; cuando = cuando || m.cuando || null; }
       try {
         const { grande, chica } = await prepararFoto(f);
         if (!F) return;
@@ -1236,11 +1258,17 @@ document.addEventListener('change', async e => {
       } catch (err) { toast('No se pudo leer una de las fotos'); }
     }
     dibujarFotosForm();
-    if (gps && F) {
-      F.fotoGeo = gps;
-      if (F.it.datos.lat == null && F.it.datos.modalidad !== 'delivery') { ponerUbicacion(gps.lat, gps.lng, null); F.ubicDeFoto = true; }
-      if (F.ubicDeFoto && $('f-lugar').value.trim()) autoLugar();
-      else toast('📷 La foto tiene ubicación: la usé para el mapa');
+    if (F && !F.fotoGeo) {
+      const sinLugar = F.it.datos.lat == null && F.it.datos.modalidad !== 'delivery';
+      const reciente = cuando && Math.abs(Date.now() - cuando) < 3 * 3600e3;
+      if (gps) usarPuntoFoto(gps, '📷 La foto tiene ubicación: la marqué en el mapa');
+      else if (sinLugar && reciente && navigator.geolocation) {
+        // El celular le borró la ubicación a la foto, pero la sacaste hace poco: seguramente seguís ahí
+        navigator.geolocation.getCurrentPosition(
+          x => { if (F && !F.fotoGeo) { const p = { lat: x.coords.latitude, lng: x.coords.longitude }; guardarPosicion(p); usarPuntoFoto(p, '📍 La foto es de recién: usé tu ubicación actual'); } },
+          () => toast('La foto no trae ubicación. Tocá "Estoy acá" o buscá el lugar.', 4000),
+          { enableHighAccuracy: true, timeout: 10000, maximumAge: 300000 });
+      } else if (sinLugar) toast('La foto no trae ubicación (el celular se la saca). Tocá "Estoy acá" o buscá el lugar.', 4000);
     }
   }
   // Elegir un lugar ya cargado copia su ubicación y tipo de comida
