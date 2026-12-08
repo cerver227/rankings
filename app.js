@@ -96,7 +96,7 @@ const store = NUBE ? {
   async cargar() {
     const filas = [];
     for (let desde = 0; ; desde += 1000) {
-      const { data, error } = await sb.from('items').select('*').eq('borrado', false).range(desde, desde + 999);
+      const { data, error } = await sb.from('items').select('*').eq('user_id', USER.id).eq('borrado', false).range(desde, desde + 999);
       if (error) throw error;
       filas.push(...data);
       if (data.length < 1000) break;
@@ -112,7 +112,7 @@ const store = NUBE ? {
   async borrar(it) {
     const { error } = await sb.from('items').delete().eq('id', it.id);
     if (error) throw error;
-    await this.borrarFotos(it.fotos || []);
+    if (!it.grupo) await this.borrarFotos(it.fotos || []); // si es compartida, las fotos las usan los demás
   },
   async subirFoto(key, grande, chica) {
     for (const [arch, blob] of [[key + '.jpg', grande], [key + '_t.jpg', chica]]) {
@@ -121,6 +121,7 @@ const store = NUBE ? {
     }
   },
   async borrarFotos(keys) {
+    keys = keys.filter(k => k.startsWith(USER.id + '/')); // las fotos de un amigo no se tocan
     if (!keys.length) return;
     await sb.storage.from(BUCKET).remove(keys.flatMap(k => [k + '.jpg', k + '_t.jpg'])).catch(() => {});
   },
@@ -152,8 +153,8 @@ const store = NUBE ? {
 
 // Deja solo las columnas que existen en la base
 function limpiar(it) {
-  const { id, seccion, titulo, puntaje, fecha, fotos, notas, etiquetas, datos, creado } = it;
-  const o = { id, seccion, titulo, puntaje, fecha, fotos: fotos || [], notas: notas || '', etiquetas: etiquetas || [], datos: datos || {} };
+  const { id, seccion, titulo, puntaje, fecha, fotos, notas, etiquetas, datos, creado, grupo } = it;
+  const o = { id, seccion, titulo, puntaje, fecha, fotos: fotos || [], notas: notas || '', etiquetas: etiquetas || [], datos: datos || {}, grupo: grupo || null };
   if (creado) o.creado = creado;
   return o;
 }
@@ -235,6 +236,8 @@ function render() {
   $('secciones').innerHTML = SECCIONES.map(s => `<button class="sec ${s.id === S.seccion ? 'on' : ''} ${s.activa ? '' : 'pronto'}" data-sec="${s.id}">
     ${s.emoji} ${s.nombre}${s.activa ? '' : ' <small>pronto</small>'}</button>`).join('');
 
+  renderPendientes();
+
   // Resumen
   const todos = itemsSeccion();
   const conNota = todos.filter(i => i.puntaje != null);
@@ -270,6 +273,7 @@ function tarjeta(it) {
     pp != null ? `<b>${fmtPrecio(pp, d.moneda)}</b>${d.personas > 1 ? ' c/u' : ''}` : '',
     d.precio_calidad != null ? `P/C <b>${fmtNota(d.precio_calidad)}</b>` : '',
     d.volveria ? (VOLVERIA.find(v => v.id === d.volveria) || {}).ico : '',
+    it.grupo ? '👥' : '',
     it.fecha ? fmtFecha(it.fecha) : '',
   ].filter(Boolean);
   const foto = it.fotos?.[0];
@@ -430,11 +434,14 @@ function verItem(id) {
       ${d.lat != null ? `<div id="det-mapa" class="mini-mapa"></div>` : ''}
       <div class="btns" style="margin-top:10px">${maps ? `<a class="btn" href="${esc(maps)}" target="_blank" rel="noopener">🗺️ Ver en Maps</a>` : ''}
       ${llegar ? `<a class="btn" href="${esc(llegar)}" target="_blank" rel="noopener">🧭 Cómo llegar</a>` : ''}</div></div>` : ''}
+    ${NUBE ? `<div id="det-grupo"></div>` : ''}
     <div class="btns">
+      ${NUBE ? `<button class="btn" data-acc="compartir" data-id="${esc(it.id)}">👥 Compartir</button>` : ''}
       ${d.lugar ? `<button class="btn" data-acc="otra" data-id="${esc(it.id)}">➕ Otra comida acá</button>` : ''}
       <button class="btn peligro" data-acc="borrar" data-id="${esc(it.id)}">🗑️ Borrar</button>
     </div>`);
   hidratarFotos($('hoja-in'));
+  if (NUBE) mostrarGrupo(it);
   if (d.lat != null && window.L) setTimeout(() => {
     const m = L.map('det-mapa', { zoomControl: false, attributionControl: false, dragging: false, scrollWheelZoom: false }).setView([d.lat, d.lng], 16);
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(m);
@@ -841,6 +848,7 @@ async function guardarForm() {
     if (F.esNuevo) it.creado = new Date().toISOString();
     await store.guardar(it);
     await store.borrarFotos(F.quitadas);
+    if (F.compartido) await responderCompartido(F.compartido, 'hecho');
     const i = S.items.findIndex(x => x.id === it.id);
     if (i >= 0) S.items[i] = it; else S.items.push(it);
     F.nuevas.forEach(n => URL.revokeObjectURL(n.preview));
@@ -1116,6 +1124,10 @@ document.addEventListener('click', async e => {
     case 'quitar-geo': delete F.it.datos.lat; delete F.it.datos.lng; if (MINI) { MINI.remove(); MINI = null; } actualizarUbicForm(); break;
     case 'editar': { const it = S.items.find(i => i.id === ds.id); cerrarHoja(); abrirForm(it, false); break; }
     case 'borrar': borrarItem(ds.id); break;
+    case 'compartir': elegirAmigos(ds.id); break;
+    case 'compartir-ok': compartirCon(ds.id); break;
+    case 'pend': puntuarCompartido(+ds.c); break;
+    case 'pend-no': if (confirm('¿Descartar esta comida compartida?')) responderCompartido(+ds.c, 'descartado'); break;
     case 'otra': { const it = S.items.find(i => i.id === ds.id); cerrarHoja(); abrirForm(nuevoItem(it), true); break; }
   }
   if (ds.id && t.classList.contains('item')) { if (F) return; verItem(ds.id); }
@@ -1238,6 +1250,106 @@ function exportarJSON() {
 }
 
 // =====================================================================
+//  Amigos y comidas compartidas (solo en la nube)
+// =====================================================================
+const AM = { perfiles: [], pendientes: [] };
+const nombreDe = uidX => { const p = AM.perfiles.find(x => x.user_id === uidX); return p ? (p.nombre || p.email.split('@')[0]) : 'Alguien'; };
+const primerNombre = uidX => nombreDe(uidX).split(' ')[0];
+
+async function actualizarPerfil() {
+  const m = USER.user_metadata || {};
+  await sb.from('perfiles').upsert({ user_id: USER.id, email: USER.email || '', nombre: m.full_name || m.name || '', avatar: m.avatar_url || m.picture || '', actualizado: new Date().toISOString() });
+}
+
+async function cargarAmigos() {
+  const { data: perfiles } = await sb.from('perfiles').select('user_id,email,nombre,avatar');
+  AM.perfiles = perfiles || [];
+  const { data: comps } = await sb.from('compartidos').select('*').eq('para', USER.id).eq('estado', 'pendiente').order('creado', { ascending: false });
+  AM.pendientes = [];
+  if (comps?.length) {
+    const { data: its } = await sb.from('items').select('*').in('id', comps.map(c => c.item_id));
+    AM.pendientes = comps.map(c => ({ c, it: (its || []).find(i => i.id === c.item_id) })).filter(x => x.it);
+  }
+  renderPendientes();
+}
+
+function renderPendientes() {
+  let box = $('pendientes');
+  if (!box) { box = document.createElement('div'); box.id = 'pendientes'; $('resumen').before(box); }
+  if (!NUBE || !AM.pendientes.length || S.seccion !== 'comidas') { box.innerHTML = ''; return; }
+  box.innerHTML = `<div class="pend-caja"><div class="pend-tit">📩 Te compartieron ${AM.pendientes.length === 1 ? 'una comida' : AM.pendientes.length + ' comidas'} para puntuar</div>
+    ${AM.pendientes.map(({ c, it }) => `<div class="pend">
+      <div class="pend-txt"><b>${esc(primerNombre(c.de))}</b>: ${esc(it.datos?.lugar || it.titulo || 'una comida')}${it.fecha ? ' · ' + esc(fmtFecha(it.fecha)) : ''}</div>
+      <button class="btn chico" data-acc="pend" data-c="${c.id}">Puntuar</button>
+      <button class="link small" data-acc="pend-no" data-c="${c.id}">Descartar</button></div>`).join('')}</div>`;
+}
+
+// El amigo arma SU reseña con el lugar, la fecha y las fotos de la comida compartida
+function puntuarCompartido(cid) {
+  const p = AM.pendientes.find(x => x.c.id === cid); if (!p) return;
+  const o = p.it, d = o.datos || {};
+  const it = nuevoItem(o);
+  it.fecha = o.fecha || hoyISO();
+  it.fotos = [...(o.fotos || [])];
+  it.grupo = o.grupo || o.id;
+  Object.assign(it.datos, { modalidad: d.modalidad || 'lugar', app: d.app || null, moneda: d.moneda || 'ARS', con_quien: primerNombre(p.c.de) });
+  abrirForm(it, true);
+  F.compartido = cid;
+  toast(`Contá cómo te pareció a vos. Lo de ${primerNombre(p.c.de)} no se toca.`, 3500);
+}
+
+async function responderCompartido(cid, estado) {
+  await sb.from('compartidos').update({ estado }).eq('id', cid);
+  AM.pendientes = AM.pendientes.filter(x => x.c.id !== cid);
+  renderPendientes();
+}
+
+function elegirAmigos(id) {
+  const it = S.items.find(i => i.id === id); if (!it) return;
+  const otros = AM.perfiles.filter(p => p.user_id !== USER.id);
+  if (!otros.length) { toast('Todavía no hay amigos en la app. Cuando entre alguien más, aparece acá.', 4000); return; }
+  abrirHoja(`<div class="hoja-top"><button class="link" data-acc="cerrar">Cancelar</button><h2>Compartir</h2><span></span></div>
+    <div class="bloque"><h3>¿Con quién fuiste?</h3>
+      <div class="small muted" style="margin-bottom:10px">Le aparece "${esc(it.datos?.lugar || it.titulo)}" con las fotos para que lo puntúe a su manera. Tu reseña no la puede cambiar.</div>
+      ${otros.map(p => `<label class="amigo"><input type="checkbox" value="${esc(p.user_id)}"> ${p.avatar ? `<img src="${esc(p.avatar)}" alt="" referrerpolicy="no-referrer">` : '<span class="av">👤</span>'} <span>${esc(p.nombre || p.email)}</span></label>`).join('')}
+    </div>
+    <div class="btns"><button class="btn primario" data-acc="compartir-ok" data-id="${esc(id)}">👥 Compartir</button></div>`);
+}
+
+async function compartirCon(id) {
+  const it = S.items.find(i => i.id === id); if (!it) return;
+  const para = [...document.querySelectorAll('.amigo input:checked')].map(i => i.value);
+  if (!para.length) { toast('Elegí al menos uno'); return; }
+  try {
+    if (!it.grupo) { it.grupo = it.id; await store.guardar(it); }
+    const { error } = await sb.from('compartidos').upsert(para.map(p => ({ item_id: it.id, para: p })), { onConflict: 'item_id,para', ignoreDuplicates: true });
+    if (error) throw error;
+    cerrarHoja(); render();
+    toast(`Compartida con ${para.map(primerNombre).join(' y ')}`);
+  } catch (e) { toast('No se pudo compartir: ' + (e.message || e), 4000); }
+}
+
+// En el detalle: lo que puntuaron los demás de la misma comida y quién falta
+async function mostrarGrupo(it) {
+  const box = $('det-grupo'); if (!box || !it.grupo) return;
+  try {
+    const [{ data: otros }, { data: comps }] = await Promise.all([
+      sb.from('items').select('id,user_id,titulo,puntaje,notas,datos').eq('grupo', it.grupo).neq('user_id', USER.id).eq('borrado', false),
+      sb.from('compartidos').select('para,estado').eq('item_id', it.id).eq('de', USER.id),
+    ]);
+    if (!$('det-grupo')) return;
+    const faltan = (comps || []).filter(c => c.estado === 'pendiente').map(c => primerNombre(c.para));
+    if (!otros?.length && !faltan.length) return;
+    box.innerHTML = `<div class="bloque"><h3>👥 Notas de todos</h3>
+      <div class="grupo-fila"><span class="nota chica ${claseNota(it.puntaje)}">${fmtNota(it.puntaje)}</span><div><b>Vos</b> · ${esc(it.titulo)}</div></div>
+      ${(otros || []).map(o => `<div class="grupo-fila"><span class="nota chica ${claseNota(o.puntaje)}">${fmtNota(o.puntaje)}</span>
+        <div><b>${esc(primerNombre(o.user_id))}</b> · ${esc(o.titulo)}${o.datos?.precio_calidad != null ? ` · P/C ${fmtNota(o.datos.precio_calidad)}` : ''}
+        ${o.notas ? `<div class="small muted">${esc(o.notas)}</div>` : ''}</div></div>`).join('')}
+      ${faltan.length ? `<div class="small muted">Falta que puntúe: ${esc(faltan.join(', '))}</div>` : ''}</div>`;
+  } catch (e) { /* sin conexión */ }
+}
+
+// =====================================================================
 //  Arranque y sesión
 // =====================================================================
 async function cargar() {
@@ -1268,6 +1380,7 @@ function iniciarSesion(user) {
   try { localStorage.setItem('rk.ultimoUsuario', JSON.stringify({ id: user.id, email: user.email })); } catch (e) {}
   $('login').classList.add('hidden');
   cargar();
+  if (NUBE && user.aud) { actualizarPerfil().then(cargarAmigos).catch(() => {}); }
 }
 
 $('btn-google').onclick = () => sb.auth.signInWithOAuth({ provider: 'google',

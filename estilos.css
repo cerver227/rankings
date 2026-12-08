@@ -180,3 +180,16 @@ main{max-width:640px;margin:0 auto;padding:4px 16px 16px}
 .ia-girando{display:inline-block;width:12px;height:12px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;margin-right:4px;vertical-align:-1px;animation:gira .8s linear infinite}
 @keyframes gira{to{transform:rotate(360deg)}}
 .chips.cocinas{margin-top:8px}.chips.cocinas .chip{font-size:13px;padding:6px 10px}
+.btn.primario{background:var(--accent);color:#fff;border-color:var(--accent)}
+.btn.chico{padding:6px 12px;font-size:14px;flex:0 0 auto}
+.pend-caja{background:var(--accent-soft);border-radius:var(--radius);padding:10px 12px;margin-bottom:10px}
+.pend-tit{font-weight:700;margin-bottom:6px}
+.pend{display:flex;align-items:center;gap:8px;padding:6px 0;border-top:1px solid var(--line)}
+.pend:first-of-type{border-top:0}
+.pend-txt{flex:1;min-width:0;font-size:14px}
+.amigo{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line);font-size:16px}
+.amigo:first-of-type{border-top:0}
+.amigo input{width:20px;height:20px}
+.amigo img,.amigo .av{width:32px;height:32px;border-radius:50%;object-fit:cover;display:inline-grid;place-items:center;background:var(--chip)}
+.grupo-fila{display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-top:1px solid var(--line)}
+.grupo-fila:first-of-type{border-top:0}
