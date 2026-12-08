@@ -4,6 +4,7 @@
 //  comida en JSON para completar el formulario. La clave de OpenAI vive
 //  acá como secreto (OPENAI_API_KEY); nunca llega a la app.
 //  Modelos configurables con los secretos OPENAI_MODEL y OPENAI_TRANSCRIBE_MODEL.
+//  Necesita la función SQL usar_ia (ver supabase/esquema.sql) para el tope de usos.
 // =====================================================================
 
 const CORS = {
@@ -85,6 +86,20 @@ async function usuarioAutorizado(req: Request): Promise<boolean> {
   return q.ok && (await q.json()).length > 0;
 }
 
+// Tope propio de usos (además del límite de gasto de OpenAI). Se cuenta en la base, de forma atómica.
+// Por defecto 20 por día y 150 por mes; se cambian con los secretos IA_MAX_DIA e IA_MAX_MES.
+async function quedanUsos(req: Request): Promise<string> {
+  const url = Deno.env.get('SUPABASE_URL')!;
+  const anon = req.headers.get('apikey') || Deno.env.get('SUPABASE_ANON_KEY') || '';
+  const r = await fetch(`${url}/rest/v1/rpc/usar_ia`, {
+    method: 'POST',
+    headers: { apikey: anon, Authorization: req.headers.get('Authorization') || '', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ max_dia: +(Deno.env.get('IA_MAX_DIA') || 20), max_mes: +(Deno.env.get('IA_MAX_MES') || 150) }),
+  });
+  if (!r.ok) return 'error';
+  return String(await r.json());
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
   if (req.method !== 'POST') return json({ error: 'Usá POST' }, 405);
@@ -99,6 +114,14 @@ Deno.serve(async (req) => {
     const texto = String(form.get('texto') || '').trim();
     const hoy = String(form.get('hoy') || new Date().toISOString().slice(0, 10));
     const lugares = String(form.get('lugares') || '').slice(0, 3000);
+    const hayAlgo = (audio instanceof File && audio.size > 0) || texto || (foto instanceof File && foto.size > 0);
+    if (!hayAlgo) return json({ error: 'Grabá un audio, escribí algo o agregá una foto.' }, 400);
+
+    // Si no pudo contar el uso, no llama a la IA (mejor fallar que gastar de más)
+    const uso = await quedanUsos(req);
+    if (uso === 'dia') return json({ error: 'Llegaste al máximo de cargas con IA por hoy. Mañana podés seguir (o cargalo a mano).' }, 429);
+    if (uso === 'mes') return json({ error: 'Llegaste al máximo de cargas con IA de este mes. Podés seguir cargando a mano.' }, 429);
+    if (uso !== 'ok') return json({ error: 'No se pudo verificar el límite de uso. Probá de nuevo en un rato.' }, 503);
 
     // 1) Audio -> texto
     let transcripcion = '';

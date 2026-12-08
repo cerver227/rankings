@@ -89,3 +89,33 @@ create policy fotos_borrar on storage.objects for delete to authenticated
 create or replace function public.ping() returns text
 language sql stable as $$ select 'ok'::text $$;
 grant execute on function public.ping() to anon, authenticated;
+
+-- ---------- Tope de usos de la IA ----------
+-- Cada carga con IA deja una fila; la función cargar-ia no llama a OpenAI si se pasó del tope.
+create table if not exists public.uso_ia (
+  id       bigserial primary key,
+  user_id  uuid not null,
+  creado   timestamptz not null default now()
+);
+create index if not exists uso_ia_user on public.uso_ia (user_id, creado);
+alter table public.uso_ia enable row level security;
+revoke all on public.uso_ia from anon, authenticated;
+
+create or replace function public.usar_ia(max_dia int, max_mes int) returns text
+language plpgsql security definer set search_path = public as $$
+declare n_dia int; n_mes int;
+begin
+  if auth.uid() is null then return 'sin_usuario'; end if;
+  perform pg_advisory_xact_lock(hashtext(auth.uid()::text));
+  select count(*) into n_dia from public.uso_ia
+    where user_id = auth.uid() and creado > now() - interval '24 hours';
+  select count(*) into n_mes from public.uso_ia
+    where user_id = auth.uid()
+      and creado >= (date_trunc('month', now() at time zone 'America/Argentina/Buenos_Aires') at time zone 'America/Argentina/Buenos_Aires');
+  if n_dia >= max_dia then return 'dia'; end if;
+  if n_mes >= max_mes then return 'mes'; end if;
+  insert into public.uso_ia (user_id) values (auth.uid());
+  return 'ok';
+end $$;
+revoke all on function public.usar_ia(int, int) from public, anon;
+grant execute on function public.usar_ia(int, int) to authenticated;
