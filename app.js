@@ -215,7 +215,6 @@ function filtrados() {
   const ord = {
     puntaje: (a, b) => nulosAlFinal(a, b, i => i.puntaje, -1) || porFecha(a, b),
     pc: (a, b) => nulosAlFinal(a, b, i => i.datos?.precio_calidad, -1) || nulosAlFinal(a, b, i => i.puntaje, -1),
-    calidad: (a, b) => nulosAlFinal(a, b, i => i.datos?.calidad, -1) || nulosAlFinal(a, b, i => i.puntaje, -1),
     fecha: porFecha,
     barato: (a, b) => nulosAlFinal(a, b, precioP, 1),
     caro: (a, b) => nulosAlFinal(a, b, precioP, -1),
@@ -268,7 +267,6 @@ function tarjeta(it) {
   const tags = [
     mod ? `${mod.ico} ${mod.txt}` : '',
     pp != null ? `<b>${fmtPrecio(pp, d.moneda)}</b>${d.personas > 1 ? ' c/u' : ''}` : '',
-    d.calidad != null ? `Calidad <b>${fmtNota(d.calidad)}</b>` : '',
     d.precio_calidad != null ? `P/C <b>${fmtNota(d.precio_calidad)}</b>` : '',
     d.volveria ? (VOLVERIA.find(v => v.id === d.volveria) || {}).ico : '',
     it.fecha ? fmtFecha(it.fecha) : '',
@@ -312,7 +310,7 @@ function agruparLugares(lista) {
     const conGeo = its.find(i => i.datos?.lat != null);
     return {
       ...L, items: its,
-      puntaje: prom(its, i => i.puntaje), pc: prom(its, i => i.datos?.precio_calidad), calidad: prom(its, i => i.datos?.calidad),
+      puntaje: prom(its, i => i.puntaje), pc: prom(its, i => i.datos?.precio_calidad),
       precio: prom(its, i => i.datos?.precio != null ? i.datos.precio / (i.datos.personas || 1) : null),
       moneda: its.find(i => i.datos?.moneda)?.datos.moneda || 'ARS',
       conviene: masComun(its.map(i => i.datos?.conviene)), volveria: masComun(its.map(i => i.datos?.volveria)),
@@ -328,7 +326,6 @@ function renderLugares() {
   const ls = agruparLugares(filtrados());
   const ord = {
     puntaje: (a, b) => (b.puntaje ?? -1) - (a.puntaje ?? -1), pc: (a, b) => (b.pc ?? -1) - (a.pc ?? -1),
-    calidad: (a, b) => (b.calidad ?? -1) - (a.calidad ?? -1),
     fecha: (a, b) => (b.ultima || '').localeCompare(a.ultima || ''), barato: (a, b) => (a.precio ?? 1e15) - (b.precio ?? 1e15),
     caro: (a, b) => (b.precio ?? -1) - (a.precio ?? -1), az: (a, b) => a.nombre.localeCompare(b.nombre, 'es'),
   }[S.orden];
@@ -404,7 +401,6 @@ function verItem(id) {
   const pp = d.precio != null && d.personas > 1 ? d.precio / d.personas : null;
   const datos = [
     ['Precio', d.precio != null ? fmtPrecio(d.precio, d.moneda) + (d.personas > 1 ? ` (${d.personas} pers. · ${fmtPrecio(pp, d.moneda)} c/u)` : '') : null],
-    ['Calidad (sin contar el precio)', d.calidad != null ? fmtNota(d.calidad) + ' / 10' : null],
     ['Precio / calidad', d.precio_calidad != null ? fmtNota(d.precio_calidad) + ' / 10' : null],
     ['Cómo fue', MODALIDADES.find(m => m.id === d.modalidad)?.txt + (d.modalidad === 'delivery' && d.app ? ` (${d.app})` : '')],
     ['Conviene', txtDe(CONVIENE, d.conviene)],
@@ -457,7 +453,6 @@ function verLugar(clave) {
     <div class="bloque"><div class="datos">
       <div><span>Comidas puntuadas</span><b>${L2.items.length}</b></div>
       <div><span>Precio promedio</span><b>${L2.precio != null ? fmtPrecio(L2.precio, L2.moneda) : '–'}</b></div>
-      <div><span>Calidad</span><b>${fmtNota(L2.calidad)}</b></div>
       <div><span>Precio / calidad</span><b>${fmtNota(L2.pc)}</b></div>
       <div><span>Conviene</span><b>${esc(txtDe(CONVIENE, L2.conviene) || '–')}</b></div>
       <div><span>¿Volvería?</span><b>${esc(txtDe(VOLVERIA, L2.volveria) || '–')}</b></div>
@@ -685,7 +680,7 @@ function aplicarIA(r) {
   if (r.notas) { it.notas = it.notas ? it.notas + '\n' + r.notas : r.notas; n++; }
   for (const k of ['lugar', 'cocina', 'precio', 'personas', 'moneda', 'modalidad', 'app', 'conviene', 'volveria', 'momento', 'porcion', 'espera', 'con_quien', 'direccion', 'barrio'])
     poner(d, k, r[k]);
-  for (const k of ['calidad', 'precio_calidad', 'atencion', 'ambiente']) poner(d, k, nota10(r[k]));
+  for (const k of ['precio_calidad', 'atencion', 'ambiente']) poner(d, k, nota10(r[k]));
   if (d.lugar) copiarLugarPrevio(d.lugar);
   return n;
 }
@@ -739,7 +734,6 @@ function dibujarForm() {
       <div class="puntaje-grande"><input type="range" id="f-puntaje" min="1" max="10" step="0.5" value="${it.puntaje ?? 7}">
         <span class="nota ${claseNota(it.puntaje)}" id="f-puntaje-v">${fmtNota(it.puntaje)}</span></div>
       <div class="small muted" id="f-puntaje-ayuda">${it.puntaje == null ? 'Mové la barra para puntuar (1 a 10).' : ''}</div>
-      ${escala('calidad', 'Calidad (qué tan rico, sin contar el precio)', d.calidad)}
       ${escala('precio_calidad', 'Precio / calidad', d.precio_calidad)}
     </div>
 
@@ -1088,7 +1082,7 @@ function descargar(nombre, texto, tipo) {
 }
 function exportarCSV() {
   const cols = [['Fecha', i => i.fecha], ['Plato', i => i.titulo], ['Lugar', i => i.datos.lugar], ['Tipo', i => i.datos.cocina],
-    ['Puntaje', i => i.puntaje], ['Calidad', i => i.datos.calidad], ['Precio/calidad', i => i.datos.precio_calidad], ['Precio', i => i.datos.precio], ['Moneda', i => i.datos.moneda],
+    ['Puntaje', i => i.puntaje], ['Precio/calidad', i => i.datos.precio_calidad], ['Precio', i => i.datos.precio], ['Moneda', i => i.datos.moneda],
     ['Personas', i => i.datos.personas], ['Cómo fue', i => txtDe(MODALIDADES, i.datos.modalidad)], ['App', i => i.datos.app],
     ['Conviene', i => txtDe(CONVIENE, i.datos.conviene)], ['Volvería', i => txtDe(VOLVERIA, i.datos.volveria)], ['Momento', i => i.datos.momento],
     ['Atención', i => i.datos.atencion], ['Ambiente', i => i.datos.ambiente], ['Porción', i => i.datos.porcion], ['Espera (min)', i => i.datos.espera],
