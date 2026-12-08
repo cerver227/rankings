@@ -343,11 +343,18 @@ function renderLista() {
 
 // Agrupa las comidas por lugar
 function agruparLugares(lista) {
-  const g = new Map();
+  // Junta el mismo lugar aunque esté escrito distinto ("Sushi Club" y "SushiClub Caballito" en la misma esquina)
+  const g = new Map(), junto = v => norm(v).replace(/[^a-z0-9]/g, '');
   lista.forEach(it => {
     const d = it.datos || {}; const k = norm(d.lugar); if (!k) return;
-    if (!g.has(k)) g.set(k, { nombre: d.lugar, items: [] });
-    g.get(k).items.push(it);
+    let clave = g.has(k) ? k : null;
+    if (!clave) for (const [k2, L] of g) {
+      const a = junto(d.lugar), b2 = junto(L.nombre);
+      const geo = L.items.find(x => x.datos?.lat != null);
+      if (a && b2 && (a.includes(b2) || b2.includes(a)) && d.lat != null && geo && distKm({ lat: d.lat, lng: d.lng }, { lat: geo.datos.lat, lng: geo.datos.lng }) < 0.3) { clave = k2; break; }
+    }
+    if (!clave) { clave = k; g.set(k, { nombre: d.lugar, items: [] }); }
+    g.get(clave).items.push(it);
   });
   const prom = (arr, f) => { const v = arr.map(f).filter(x => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
   const masComun = arr => { const c = {}; arr.filter(Boolean).forEach(x => c[x] = (c[x] || 0) + 1); return Object.entries(c).sort((a, b) => b[1] - a[1])[0]?.[0] || null; };
