@@ -1260,12 +1260,12 @@ document.addEventListener('change', async e => {
     dibujarFotosForm();
     if (F && !F.fotoGeo) {
       const sinLugar = F.it.datos.lat == null && F.it.datos.modalidad !== 'delivery';
-      const reciente = cuando && Math.abs(Date.now() - cuando) < 3 * 3600e3;
+      const reciente = cuando && Math.abs(Date.now() - cuando) < 15 * 60e3;   // sacada hace menos de 15 minutos
       if (gps) usarPuntoFoto(gps, '📷 La foto tiene ubicación: la marqué en el mapa');
       else if (sinLugar && reciente && navigator.geolocation) {
         // El celular le borró la ubicación a la foto, pero la sacaste hace poco: seguramente seguís ahí
         navigator.geolocation.getCurrentPosition(
-          x => { if (F && !F.fotoGeo) { const p = { lat: x.coords.latitude, lng: x.coords.longitude }; guardarPosicion(p); usarPuntoFoto(p, '📍 La foto es de recién: usé tu ubicación actual'); } },
+          x => { if (F && !F.fotoGeo) { const p = { lat: x.coords.latitude, lng: x.coords.longitude }; guardarPosicion(p); usarPuntoFoto(p, '📍 La foto es de hace menos de 15 min: usé tu ubicación actual'); } },
           () => toast('La foto no trae ubicación. Tocá "Estoy acá" o buscá el lugar.', 4000),
           { enableHighAccuracy: true, timeout: 10000, maximumAge: 300000 });
       } else if (sinLugar) toast('La foto no trae ubicación (el celular se la saca). Tocá "Estoy acá" o buscá el lugar.', 4000);
