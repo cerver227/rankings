@@ -126,7 +126,7 @@ Deno.serve(async (req) => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json', 'X-Goog-Api-Key': gkey,
-          'X-Goog-FieldMask': 'places.displayName,places.formattedAddress,places.location,places.googleMapsUri',
+          'X-Goog-FieldMask': 'places.id,places.displayName,places.formattedAddress,places.location,places.googleMapsUri',
         },
         body: JSON.stringify(body),
       });
@@ -134,12 +134,29 @@ Deno.serve(async (req) => {
       if (r.status === 429) return json({ error: 'tope_google' }, 429);
       if (!r.ok) return json({ error: 'Google: ' + (j?.error?.message || r.status) }, 502);
       const lugares = (j.places || []).filter((p: any) => p.location).map((p: any) => ({
+        id: p.id || '',
         nombre: p.displayName?.text || '',
         direccion: String(p.formattedAddress || '').replace(/,\s*Argentina$/, ''),
         lat: p.location.latitude, lng: p.location.longitude,
         maps_url: p.googleMapsUri || '',
       }));
       return json({ lugares });
+    }
+
+    // Web de un local (para mostrar su logo). Se pide una sola vez por lugar, al elegirlo.
+    // Place Details con solo websiteUri: 1.000 gratis por mes en Google. No usa OpenAI ni cuenta como uso.
+    const webLugar = String(form.get('web_lugar') || '').trim();
+    if (webLugar) {
+      if (!/^[A-Za-z0-9_-]{10,300}$/.test(webLugar)) return json({ error: 'Lugar inválido' }, 400);
+      const gkey = Deno.env.get('GOOGLE_PLACES_KEY');
+      if (!gkey) return json({ error: 'sin_google' }, 501);
+      const r = await fetch(`https://places.googleapis.com/v1/places/${webLugar}`, {
+        headers: { 'X-Goog-Api-Key': gkey, 'X-Goog-FieldMask': 'websiteUri' },
+      });
+      const j = await r.json();
+      if (r.status === 429) return json({ error: 'tope_google' }, 429);
+      if (!r.ok) return json({ error: 'Google: ' + (j?.error?.message || r.status) }, 502);
+      return json({ web: j.websiteUri || '' });
     }
 
     // Link corto de Google Maps (maps.app.goo.gl): lo abre y devuelve el link largo, que trae la ubicación.

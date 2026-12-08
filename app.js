@@ -371,6 +371,7 @@ function agruparLugares(lista) {
       ultima: its[0]?.fecha, foto: its.find(i => i.fotos?.length)?.fotos[0],
       lat: conGeo?.datos.lat, lng: conGeo?.datos.lng, maps_url: its.find(i => i.datos?.maps_url)?.datos.maps_url,
       direccion: its.find(i => i.datos?.direccion)?.datos.direccion || '',
+      web: its.find(i => i.datos?.web)?.datos.web || '',
     };
   });
 }
@@ -384,7 +385,7 @@ function renderLugares() {
   }[S.orden];
   ls.sort(ord);
   $('v-lugares').innerHTML = ls.length ? `<div class="lista">${ls.map(L => `<button class="item" data-lugar="${esc(norm(L.nombre))}">
-      <div class="thumb">${L.foto ? `<img data-foto="${esc(fotoChica(L.foto))}" alt="">` : '📍'}</div>
+      <div class="thumb logo-box">${L.foto ? `<img data-foto="${esc(fotoChica(L.foto))}" alt="">` : '<span class="sin-foto">📍</span>'}${imgLogo(L.web, L.foto ? 'logo-mini' : 'logo-grande')}</div>
       <div class="item-txt">
         <div class="item-t">${esc(L.nombre)}</div>
         <div class="item-s">${esc([L.cocina, L.barrio].filter(Boolean).join(' · '))}</div>
@@ -397,6 +398,7 @@ function renderLugares() {
       <span class="nota ${claseNota(L.puntaje)}">${fmtNota(L.puntaje)}</span></button>`).join('')}</div>`
     : vacio('📍', 'Cuando cargues comidas con el nombre del lugar, acá vas a ver el ranking de lugares.');
   hidratarFotos($('v-lugares'));
+  completarLogos();
 }
 
 let MAPA = null, CAPA = null;
@@ -511,7 +513,7 @@ function verLugar(clave) {
   const maps = linkMaps({ ...L2, lugar: L2.nombre });
   abrirHoja(`
     <div class="hoja-top"><button class="link" data-acc="cerrar">Cerrar</button><h2></h2><span style="width:50px"></span></div>
-    <div class="det-cab"><div style="flex:1;min-width:0"><h2>${esc(L2.nombre)}</h2>
+    <div class="det-cab">${L2.web && logoDe(L2.web) ? `<span class="logo-box logo-cab">${imgLogo(L2.web, 'logo-grande')}</span>` : ''}<div style="flex:1;min-width:0"><h2>${esc(L2.nombre)}</h2>
       <div class="muted">${esc([L2.cocina, L2.barrio].filter(Boolean).join(' · '))}</div></div>
       <span class="nota ${claseNota(L2.puntaje)}">${fmtNota(L2.puntaje)}</span></div>
     <div class="bloque"><div class="datos">
@@ -524,7 +526,8 @@ function verLugar(clave) {
       <div><span>Última vez</span><b>${fmtFecha(L2.ultima) || '–'}</b></div>
     </div>${L2.direccion ? `<div class="small muted" style="margin-top:10px">${esc(L2.direccion)}</div>` : ''}
     ${maps ? `<div class="btns" style="margin-top:10px"><a class="btn" href="${esc(maps)}" target="_blank" rel="noopener">🗺️ Ver en Maps</a>
-      ${L2.lat != null ? `<a class="btn" href="${esc(linkComoLlegar(L2))}" target="_blank" rel="noopener">🧭 Cómo llegar</a>` : ''}</div>` : ''}</div>
+      ${L2.lat != null ? `<a class="btn" href="${esc(linkComoLlegar(L2))}" target="_blank" rel="noopener">🧭 Cómo llegar</a>` : ''}
+      ${L2.web ? `<a class="btn" href="${esc(L2.web)}" target="_blank" rel="noopener">🌐 Web</a>` : ''}</div>` : ''}</div>
     <div class="lista">${[...L2.items].sort((a, b) => (b.puntaje ?? -1) - (a.puntaje ?? -1)).map(i => esMio(i) && !enAmigos() ? tarjeta(i) : tarjetaResena(i)).join('')}</div>
     <div class="btns" style="margin-top:12px"><button class="btn" data-acc="otra" data-id="${esc(L2.items[0].id)}">➕ Otra comida acá</button></div>`);
   hidratarFotos($('hoja-in'));
@@ -1102,6 +1105,55 @@ function elegirGeo(i) {
   $('f-barrio').value = barrioDe(r.address) || $('f-barrio').value;
   if (r.maps_url) $('f-maps').value = r.maps_url;
   ponerUbicacion(r.lat, r.lon, null);
+  // La web del local (para el logo): una sola consulta por lugar
+  const d = F.it.datos;
+  if (r.place_id && r.place_id !== d.place_id) {
+    d.place_id = r.place_id; delete d.web;
+    const yo = F;
+    webDeLugar(r.place_id).then(w => { if (F === yo && d.place_id === r.place_id && w != null) d.web = w; });
+  } else if (!r.place_id) { delete d.place_id; delete d.web; }
+}
+async function webDeLugar(placeId) {
+  try { const fd = new FormData(); fd.append('web_lugar', placeId); const r = await iaLlamar(fd); return r.web ?? null; }
+  catch (e) { return null; }
+}
+// Logo del local a partir de su web (el ícono que usa la página). Redes y apps de delivery no cuentan.
+const NO_LOGO = /(^|\.)(instagram|facebook|fb|linktr|linktree|wa|whatsapp|pedidosya|rappi|google|goo|tiktok|twitter|x|youtube|mercadopago|ubereats|bit|beacons|carta|menu)\.[a-z.]+$/;
+function logoDe(web) {
+  try {
+    const h = new URL(web).hostname.replace(/^www\./, '');
+    if (!h || NO_LOGO.test(h) || /^(carta|menu)\./.test(h)) return null;
+    return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(h)}&sz=128`;
+  } catch (e) { return null; }
+}
+// Si Google no tiene ícono devuelve uno genérico de 16 px: en ese caso no se muestra
+function logoListo(img) { if (img.naturalWidth < 32) img.closest('.logo-box')?.classList.add('sin-logo'); else img.closest('.logo-box')?.classList.add('con-logo'); }
+function imgLogo(web, cls = 'logo') {
+  const u = web && logoDe(web);
+  return u ? `<img class="${cls}" src="${esc(u)}" alt="" loading="lazy" referrerpolicy="no-referrer" onload="logoListo(this)" onerror="this.closest('.logo-box')?.classList.add('sin-logo')">` : '';
+}
+
+// Una vez por carga: busca la web de hasta 12 lugares tuyos que todavía no la tienen (cargados antes de esto)
+let LOGOS_BUSCADOS = false;
+async function completarLogos() {
+  if (!NUBE || LOGOS_BUSCADOS || !USER) return; LOGOS_BUSCADOS = true;
+  const pend = agruparLugares(itemsSeccion()).filter(L => L.lat != null && !L.items.some(i => i.datos && 'web' in i.datos)).slice(0, 12);
+  let cambio = false;
+  for (const L of pend) {
+    try {
+      const res = await buscarGoogle(L.nombre, { lat: L.lat, lng: L.lng });
+      const junto = v => norm(v).replace(/[^a-z0-9]/g, '');
+      const r = res.find(x => x.place_id && distKm({ lat: L.lat, lng: L.lng }, { lat: x.lat, lng: x.lon }) < 0.3 && (junto(x.name).includes(junto(L.nombre)) || junto(L.nombre).includes(junto(x.name))));
+      const web = r ? await webDeLugar(r.place_id) : '';
+      if (web == null) continue;
+      for (const it of L.items.filter(esMio)) {
+        it.datos = { ...it.datos, web, ...(r ? { place_id: r.place_id } : {}) };
+        await store.guardar(it);
+      }
+      if (web) cambio = true;
+    } catch (e) { /* lo intenta en otra carga */ }
+  }
+  if (cambio) render();
 }
 function marcarCocina() {
   const v = norm($('f-cocina')?.value || '');
@@ -1240,7 +1292,7 @@ async function buscarGoogle(q, p) {
     const fd = new FormData();
     fd.append('buscar_lugar', q); fd.append('lat', p.lat); fd.append('lng', p.lng);
     const res = await iaLlamar(fd);
-    return (res.lugares || []).map((l, i) => ({ _rank: i, name: l.nombre, display_name: l.direccion, lat: l.lat, lon: l.lng, address: null, maps_url: l.maps_url, google: true }));
+    return (res.lugares || []).map((l, i) => ({ _rank: i, place_id: l.id || null, name: l.nombre, display_name: l.direccion, lat: l.lat, lon: l.lng, address: null, maps_url: l.maps_url, google: true }));
   } catch (e) { return []; }
 }
 

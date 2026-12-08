@@ -208,3 +208,12 @@ main{max-width:640px;margin:0 auto;padding:4px 16px 16px}
 .grupo-fila .av{font-size:18px}
 .bloque select{max-width:60%}
 .inv-msg{white-space:pre-wrap;font-size:14px}
+
+/* Logos de los locales */
+.logo-box{position:relative}
+.logo-box img.logo-grande,.logo-box img.logo-mini{display:none}
+.logo-box.con-logo img.logo-grande{display:block;position:absolute;inset:0;width:100%;height:100%;object-fit:contain;padding:14px;background:#fff}
+.logo-box.con-logo .sin-foto{visibility:hidden}
+.logo-box.con-logo img.logo-mini{display:block;position:absolute;right:4px;bottom:4px;width:26px;height:26px;object-fit:contain;padding:3px;border-radius:8px;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.3)}
+.logo-cab{width:52px;height:52px;border-radius:12px;overflow:hidden;flex:none;margin-right:10px}
+.logo-cab:not(.con-logo){display:none}
