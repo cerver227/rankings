@@ -393,7 +393,7 @@ function agruparLugares(lista) {
   const prom = (arr, f) => { const v = arr.map(f).filter(x => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
   const masComun = arr => { const c = {}; arr.filter(Boolean).forEach(x => c[x] = (c[x] || 0) + 1); return Object.entries(c).sort((a, b) => b[1] - a[1])[0]?.[0] || null; };
   // Precio por persona: una vez por salida (la cuenta es la misma para todos los de la salida)
-  const porSalida = its => { const vistos = new Set(), v = []; its.forEach(i => { const pp = porPersona(i.datos); const k = i.grupo || i.id; if (pp != null && !vistos.has(k)) { vistos.add(k); v.push(pp); } }); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+  const porSalida = its => { const vistos = new Set(), v = []; [...its].sort((a, b) => (a.creado || '').localeCompare(b.creado || '')).forEach(i => { const pp = porPersona(i.datos); const k = i.grupo || i.id; if (pp != null && !vistos.has(k)) { vistos.add(k); v.push(pp); } }); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
   return [...g.values()].map(L => {
     const its = L.items.sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''));
     // El nombre más corto es la marca ("Sushi Club" antes que "SushiClub Caballito")
