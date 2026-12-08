@@ -158,9 +158,24 @@ main{max-width:640px;margin:0 auto;padding:4px 16px 16px}
 .login h1{margin:8px 0 4px}
 .login .btn-primary{margin-top:20px}
 
-/* Carga con IA */
-.bloque.ia{border-color:var(--accent);background:linear-gradient(180deg,var(--accent-soft),var(--card) 70%)}
-.ia-rec{flex:1}
-.ia-rec.grabando{background:var(--danger);color:#fff;border-color:var(--danger);animation:late 1.2s infinite}
-@keyframes late{50%{opacity:.75}}
-.ia-estado{margin-top:6px;min-height:1em}
+/* Carga con IA: caja estilo chat */
+.bloque.ia{border-color:var(--accent);background:linear-gradient(180deg,var(--accent-soft),var(--card) 75%)}
+.ia-caja{display:flex;align-items:flex-end;gap:6px;background:var(--card);border:1px solid var(--line);border-radius:22px;padding:6px 6px 6px 14px;transition:border-color .15s}
+.ia-caja:focus-within{border-color:var(--accent)}
+.ia-caja textarea{border:0;outline:0;background:none;padding:8px 0;min-height:0;resize:none;line-height:1.4;max-height:260px}
+.ia-caja textarea:focus{outline:0}
+.ia-acciones{display:flex;gap:4px;flex:none}
+.ia-mic,.ia-enviar{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;flex:none}
+.ia-mic{color:var(--muted)}
+.ia-mic:hover{background:var(--chip);color:var(--text)}
+.ia-enviar{background:var(--accent);color:var(--on-accent)}
+.ia-mic:disabled,.ia-enviar:disabled{opacity:.35;cursor:default}
+.ia-caja.grabando{border-color:var(--danger)}
+.ia-caja.grabando .ia-mic{background:var(--danger);color:#fff;animation:late 1.2s infinite}
+.ia-caja.grabando textarea{color:var(--muted)}
+@keyframes late{50%{opacity:.7}}
+.ia-estado{margin-top:8px;min-height:1.2em;color:var(--muted)}
+.ia-estado b{color:var(--text)}
+.ia-punto{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--danger);margin-right:4px;animation:late 1s infinite}
+.ia-girando{display:inline-block;width:12px;height:12px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;margin-right:4px;vertical-align:-1px;animation:gira .8s linear infinite}
+@keyframes gira{to{transform:rotate(360deg)}}

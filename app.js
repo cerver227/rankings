@@ -507,84 +507,169 @@ function abrirForm(it, esNuevo) {
 }
 
 // ---------- Carga con IA ----------
-const IA = { grabando: false, rec: null, partes: [], audio: null, seg: 0, inicio: 0, timer: null, texto: '', transcripcion: '', mensaje: '' };
+// Caja estilo chat: escribís, o tocás el micrófono, dictás (se ve el texto en vivo si el
+// navegador lo permite) y al terminar se pule la transcripción. Después tocás ✨ para completar.
+const IA = { grabando: false, puliendo: false, enviando: false, rec: null, stream: null, partes: [], voz: null,
+  base: '', vivoFinal: '', inicio: 0, timer: null, texto: '', mensaje: '' };
+const ICO_MIC = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
+const ICO_STOP = '<svg viewBox="0 0 24 24" width="18" height="18"><rect x="5" y="5" width="14" height="14" rx="3" fill="currentColor"/></svg>';
+const ICO_ENVIAR = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
+
 function iaReiniciar() {
+  iaCortarGrabacion();
+  Object.assign(IA, { grabando: false, puliendo: false, enviando: false, partes: [], base: '', vivoFinal: '', texto: '', mensaje: '' });
+}
+function iaCortarGrabacion() {
   if (IA.rec && IA.rec.state !== 'inactive') { IA.rec.onstop = null; IA.rec.stop(); }
+  if (IA.voz) { IA.voz.onend = null; try { IA.voz.abort(); } catch (e) {} }
   if (IA.stream) IA.stream.getTracks().forEach(t => t.stop());
   clearInterval(IA.timer);
-  Object.assign(IA, { grabando: false, rec: null, stream: null, partes: [], audio: null, seg: 0, texto: '', transcripcion: '', mensaje: '' });
+  IA.rec = IA.voz = IA.stream = null;
 }
 function iaRedibujar(leer = true) {
   // Vuelve a dibujar el formulario sin perder lo escrito
   if (leer) leerForm();
-  IA.texto = $('ia-texto')?.value || IA.texto;
+  if ($('ia-texto')) IA.texto = $('ia-texto').value;
   const scroll = $('hoja-in').scrollTop;
   if (MINI) { MINI.remove(); MINI = null; }
   dibujarForm();
   $('hoja-in').scrollTop = scroll;
 }
-async function iaGrabar() {
-  if (IA.grabando) { IA.rec.stop(); return; }
-  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { toast('Este navegador no permite grabar audio. Escribilo en el cuadro.'); return; }
-  try {
-    IA.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-  } catch (e) { toast('No diste permiso para usar el micrófono'); return; }
+function iaAjustarAlto() {
+  const t = $('ia-texto'); if (!t) return;
+  t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 260) + 'px';
+}
+function iaEstado(html) { const e = $('ia-estado'); if (e) e.innerHTML = html || ''; }
+function iaPintar() {
+  // Actualiza solo la caja (sin redibujar el formulario)
+  const caja = $('ia-caja'); if (!caja) return;
+  caja.classList.toggle('grabando', IA.grabando);
+  caja.classList.toggle('ocupada', IA.puliendo || IA.enviando);
+  $('ia-mic').innerHTML = IA.grabando ? ICO_STOP : ICO_MIC;
+  $('ia-mic').setAttribute('aria-label', IA.grabando ? 'Terminar de dictar' : 'Dictar');
+  $('ia-mic').disabled = IA.puliendo || IA.enviando;
+  $('ia-enviar').disabled = IA.grabando || IA.puliendo || IA.enviando;
+  $('ia-texto').readOnly = IA.grabando || IA.puliendo || IA.enviando;
+}
+const mmss = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+
+async function iaMic() {
+  if (IA.grabando) { iaTerminarDictado(); return; }
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { toast('Este navegador no permite grabar audio: escribilo en la caja.'); return; }
+  try { IA.stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch (e) { toast('No diste permiso para usar el micrófono'); return; }
   const tipo = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'].find(t => MediaRecorder.isTypeSupported(t)) || '';
   IA.rec = new MediaRecorder(IA.stream, tipo ? { mimeType: tipo } : undefined);
   IA.partes = [];
   IA.rec.ondataavailable = e => e.data.size && IA.partes.push(e.data);
-  IA.rec.onstop = () => {
-    IA.stream.getTracks().forEach(t => t.stop());
-    clearInterval(IA.timer);
-    IA.audio = new Blob(IA.partes, { type: IA.rec.mimeType || 'audio/webm' });
-    IA.seg = Math.round((Date.now() - IA.inicio) / 1000);
-    IA.grabando = false;
-    if (F) iaRedibujar();
-  };
-  IA.rec.start();
-  IA.inicio = Date.now(); IA.grabando = true; IA.audio = null;
-  iaRedibujar();
-  IA.timer = setInterval(() => { const el = $('ia-audio'); if (el) el.textContent = `🔴 Grabando… ${Math.round((Date.now() - IA.inicio) / 1000)} s`; }, 500);
-  $('ia-audio').textContent = '🔴 Grabando… 0 s';
+  IA.rec.onstop = iaPulir;
+  IA.base = $('ia-texto').value.trim();
+  IA.vivoFinal = '';
+  IA.rec.start(250);
+  IA.inicio = Date.now(); IA.grabando = true;
+  iaPintar();
+  const tick = () => iaEstado(`<span class="ia-punto"></span> Escuchando… ${mmss(Math.round((Date.now() - IA.inicio) / 1000))} · tocá ■ para terminar`);
+  tick(); IA.timer = setInterval(tick, 500);
+  iaTextoEnVivo();
+}
+
+// Texto en vivo con el reconocimiento de voz del navegador (si existe). Es solo una vista previa.
+function iaTextoEnVivo() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) return;
+  try {
+    const v = new SR();
+    v.lang = 'es-AR'; v.continuous = true; v.interimResults = true;
+    v.onresult = e => {
+      let parcial = '';
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const r = e.results[i];
+        if (r.isFinal) IA.vivoFinal += (IA.vivoFinal ? ' ' : '') + r[0].transcript.trim();
+        else parcial += r[0].transcript;
+      }
+      const vivo = [IA.vivoFinal, parcial.trim()].filter(Boolean).join(' ');
+      $('ia-texto').value = [IA.base, vivo].filter(Boolean).join(IA.base ? '\n' : '');
+      iaAjustarAlto();
+    };
+    v.onerror = () => {};
+    v.onend = () => { if (IA.grabando && IA.voz === v) { try { v.start(); } catch (e) {} } };
+    v.start();
+    IA.voz = v;
+  } catch (e) { IA.voz = null; }
+}
+
+function iaTerminarDictado() {
+  IA.grabando = false;
+  clearInterval(IA.timer);
+  if (IA.voz) { IA.voz.onend = null; try { IA.voz.stop(); } catch (e) {} }
+  if (IA.rec && IA.rec.state !== 'inactive') IA.rec.stop(); // dispara iaPulir
+}
+
+// Manda el audio a transcribir (mejor que la vista previa) y lo deja en la caja para revisar
+async function iaPulir() {
+  if (IA.stream) IA.stream.getTracks().forEach(t => t.stop());
+  const tipo = IA.rec?.mimeType || 'audio/webm';
+  const audio = new Blob(IA.partes, { type: tipo });
+  const seg = Math.round((Date.now() - IA.inicio) / 1000);
+  IA.rec = IA.voz = IA.stream = null;
+  const vivo = IA.vivoFinal.trim();
+  if (!F) return;
+  if (seg < 1 || audio.size < 1500) { iaEstado(vivo ? '' : 'No se escuchó nada. Probá de nuevo.'); iaPintar(); return; }
+  IA.puliendo = true; iaPintar();
+  iaEstado('<span class="ia-girando"></span> Pasando el audio a texto…');
+  try {
+    const fd = new FormData();
+    const ext = tipo.includes('mp4') ? 'm4a' : tipo.includes('ogg') ? 'ogg' : 'webm';
+    fd.append('audio', audio, 'audio.' + ext);
+    fd.append('solo_transcribir', '1');
+    const res = await iaLlamar(fd);
+    if (!F) return;
+    const txt = (res.transcripcion || '').trim();
+    if (txt) $('ia-texto').value = [IA.base, txt].filter(Boolean).join(IA.base ? '\n' : '');
+    else if (!vivo) throw new Error('No se entendió el audio. Probá de nuevo o escribilo.');
+    iaEstado('Revisá el texto (podés corregirlo) y tocá <b>↑</b> para completar la ficha.');
+  } catch (e) {
+    iaEstado('⚠️ ' + (e.message || e) + (vivo ? ' Dejé lo que se alcanzó a escuchar.' : ''));
+  } finally {
+    IA.puliendo = false; if (F) { iaPintar(); iaAjustarAlto(); $('ia-texto').focus(); }
+  }
+}
+
+async function iaLlamar(fd) {
+  const { data, error } = await sb.functions.invoke('cargar-ia', { body: fd });
+  let res = data;
+  if (error) { try { res = await error.context.json(); } catch (e) { res = { error: navigator.onLine ? error.message : 'Sin conexión' }; } }
+  if (!res || res.error) throw new Error(res?.error || 'Sin respuesta');
+  return res;
 }
 
 async function iaCompletar() {
-  if (IA.grabando) { toast('Primero terminá de grabar'); return; }
+  if (IA.grabando || IA.puliendo || IA.enviando) return;
   IA.texto = $('ia-texto').value.trim();
   const foto = F.nuevas[0]?.chica;
-  if (!IA.audio && !IA.texto && !foto) { toast('Grabá un audio, escribí algo o agregá una foto'); return; }
+  if (!IA.texto && !foto) { toast('Escribí o dictá cómo fue (o agregá una foto)'); $('ia-texto').focus(); return; }
   const fd = new FormData();
-  if (IA.audio) {
-    const ext = IA.audio.type.includes('mp4') ? 'm4a' : IA.audio.type.includes('ogg') ? 'ogg' : 'webm';
-    fd.append('audio', IA.audio, 'audio.' + ext);
-  }
   if (IA.texto) fd.append('texto', IA.texto);
   if (foto) fd.append('foto', foto, 'foto.jpg');
   fd.append('hoy', hoyISO());
   fd.append('lugares', agruparLugares(itemsSeccion()).map(L2 => L2.nombre).join(', '));
-  const btn = document.querySelector('[data-acc=ia-completar]');
-  btn.disabled = true; btn.textContent = IA.audio ? '✨ Escuchando y completando…' : '✨ Completando…';
-  $('ia-estado').textContent = '';
+  IA.enviando = true; iaPintar();
+  iaEstado('<span class="ia-girando"></span> Completando la ficha…');
   try {
-    const { data, error } = await sb.functions.invoke('cargar-ia', { body: fd });
-    let res = data;
-    if (error) {
-      try { res = await error.context.json(); } catch (e) { res = { error: error.message }; }
-    }
-    if (!res || res.error) throw new Error(res?.error || 'Sin respuesta');
+    const res = await iaLlamar(fd);
     if (!F) return;
-    IA.transcripcion = res.transcripcion || '';
     leerForm();
     const n = aplicarIA(res.datos || {});
     IA.mensaje = n ? `✓ Completé ${n} ${n === 1 ? 'campo' : 'campos'}. Revisá abajo y guardá.` : 'No encontré datos para completar. Probá contando un poco más.';
+    IA.enviando = false;
     iaRedibujar(false);
     if (F.it.datos.lugar && F.it.datos.lat == null) {
       $('f-buscar-geo').value = [F.it.datos.lugar, F.it.datos.barrio].filter(Boolean).join(' ');
       buscarGeo().then(() => { const r = $('f-geo-res'); if (r && F?.geoRes?.length) r.insertAdjacentHTML('afterbegin', '<span class="small muted">¿Es alguno de estos? Tocalo para guardar la ubicación.</span>'); });
     }
   } catch (e) {
-    btn.disabled = false; btn.textContent = '✨ Completar ficha';
-    $('ia-estado').textContent = navigator.onLine ? '⚠️ ' + (e.message || e) : '⚠️ Sin conexión';
+    IA.enviando = false; iaPintar();
+    iaEstado('⚠️ ' + (e.message || e));
   }
 }
 
@@ -625,13 +710,14 @@ function dibujarForm() {
       <button class="link" data-acc="guardar">Guardar</button></div>
 
     ${NUBE ? `<div class="bloque ia"><h3>✨ Completar con IA <span class="opc">(o cargalo a mano abajo)</span></h3>
-      <p class="small muted" style="margin:0 0 10px">Contá cómo fue: qué comiste, dónde, cuánto pagaste, qué puntaje le das, si volverías… La IA completa la ficha y vos revisás antes de guardar.</p>
-      <div class="btns"><button type="button" class="btn ia-rec ${IA.grabando ? 'grabando' : ''}" data-acc="ia-grabar">${IA.grabando ? '⏹️ Terminar' : IA.audio ? '🎙️ Volver a grabar' : '🎙️ Grabar audio'}</button></div>
-      <div class="small ia-estado" id="ia-audio">${IA.audio ? `✓ Audio grabado (${IA.seg} s) <button type="button" class="link small" data-acc="ia-borrar-audio">Borrar</button>` : ''}</div>
-      <textarea id="ia-texto" placeholder="…o escribilo acá" style="min-height:64px;margin-top:8px">${esc(IA.texto)}</textarea>
-      <button type="button" class="btn-primary ia-btn" data-acc="ia-completar" style="margin-top:10px">✨ Completar ficha</button>
+      <div class="ia-caja" id="ia-caja">
+        <textarea id="ia-texto" rows="2" placeholder="Contá cómo fue: qué comiste, dónde, cuánto pagaste, qué puntaje le das… o tocá el micrófono">${esc(IA.texto)}</textarea>
+        <div class="ia-acciones">
+          <button type="button" class="ia-mic" id="ia-mic" data-acc="ia-mic" aria-label="Dictar">${ICO_MIC}</button>
+          <button type="button" class="ia-enviar" id="ia-enviar" data-acc="ia-completar" aria-label="Completar ficha">${ICO_ENVIAR}</button>
+        </div>
+      </div>
       <div class="small ia-estado" id="ia-estado">${IA.mensaje || ''}</div>
-      ${IA.transcripcion ? `<details class="small muted" style="margin-top:6px"><summary>Lo que entendió del audio</summary>${esc(IA.transcripcion)}</details>` : ''}
     </div>` : ''}
 
     <div class="bloque"><h3>Fotos <span class="opc">(opcional)</span></h3>
@@ -705,6 +791,7 @@ function dibujarForm() {
     <button class="btn-primary" data-acc="guardar">Guardar</button>`);
   dibujarFotosForm();
   actualizarUbicForm();
+  if (NUBE) { iaAjustarAlto(); iaPintar(); }
 }
 
 async function dibujarFotosForm() {
@@ -892,9 +979,8 @@ document.addEventListener('click', async e => {
     case 'guardar': guardarForm(); break;
     case 'foto': $('f-file').click(); break;
     case 'aca': estoyAca(); break;
-    case 'ia-grabar': iaGrabar(); break;
+    case 'ia-mic': iaMic(); break;
     case 'ia-completar': iaCompletar(); break;
-    case 'ia-borrar-audio': IA.audio = null; IA.seg = 0; iaRedibujar(); break;
     case 'buscar-geo': buscarGeo(); break;
     case 'quitar-geo': delete F.it.datos.lat; delete F.it.datos.lng; if (MINI) { MINI.remove(); MINI = null; } actualizarUbicForm(); break;
     case 'editar': { const it = S.items.find(i => i.id === ds.id); cerrarHoja(); abrirForm(it, false); break; }
@@ -908,6 +994,7 @@ document.addEventListener('click', async e => {
 document.addEventListener('input', e => {
   const t = e.target;
   if (!F) return;
+  if (t.id === 'ia-texto') iaAjustarAlto();
   if (t.id === 'f-puntaje') {
     F.it.puntaje = +t.value;
     const v = $('f-puntaje-v'); v.textContent = fmtNota(F.it.puntaje); v.className = 'nota ' + claseNota(F.it.puntaje);

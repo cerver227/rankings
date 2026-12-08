@@ -87,14 +87,14 @@ async function usuarioAutorizado(req: Request): Promise<boolean> {
 }
 
 // Tope propio de usos (además del límite de gasto de OpenAI). Se cuenta en la base, de forma atómica.
-// Por defecto 20 por día y 150 por mes; se cambian con los secretos IA_MAX_DIA e IA_MAX_MES.
+// Por defecto 40 por día y 200 por mes (cada dictado y cada ficha cuentan uno); se cambian con los secretos IA_MAX_DIA e IA_MAX_MES.
 async function quedanUsos(req: Request): Promise<string> {
   const url = Deno.env.get('SUPABASE_URL')!;
   const anon = req.headers.get('apikey') || Deno.env.get('SUPABASE_ANON_KEY') || '';
   const r = await fetch(`${url}/rest/v1/rpc/usar_ia`, {
     method: 'POST',
     headers: { apikey: anon, Authorization: req.headers.get('Authorization') || '', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ max_dia: +(Deno.env.get('IA_MAX_DIA') || 20), max_mes: +(Deno.env.get('IA_MAX_MES') || 150) }),
+    body: JSON.stringify({ max_dia: +(Deno.env.get('IA_MAX_DIA') || 40), max_mes: +(Deno.env.get('IA_MAX_MES') || 200) }),
   });
   if (!r.ok) return 'error';
   return String(await r.json());
@@ -114,6 +114,7 @@ Deno.serve(async (req) => {
     const texto = String(form.get('texto') || '').trim();
     const hoy = String(form.get('hoy') || new Date().toISOString().slice(0, 10));
     const lugares = String(form.get('lugares') || '').slice(0, 3000);
+    const soloTranscribir = form.get('solo_transcribir') === '1';
     const hayAlgo = (audio instanceof File && audio.size > 0) || texto || (foto instanceof File && foto.size > 0);
     if (!hayAlgo) return json({ error: 'Grabá un audio, escribí algo o agregá una foto.' }, 400);
 
@@ -138,6 +139,8 @@ Deno.serve(async (req) => {
       if (!r.ok) return json({ error: 'No se pudo transcribir el audio: ' + (j?.error?.message || r.status) }, 502);
       transcripcion = String(j.text || '').trim();
     }
+    // Dictado: solo devuelve el texto para que el usuario lo revise antes de mandarlo
+    if (soloTranscribir) return json({ transcripcion });
 
     const relato = [texto, transcripcion].filter(Boolean).join('\n');
     const hayFoto = foto instanceof File && foto.size > 0;
