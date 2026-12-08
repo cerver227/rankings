@@ -205,6 +205,7 @@ function filtrados() {
     if (S.modalidad && d.modalidad !== S.modalidad) return false;
     if (S.cocina && norm(d.cocina) !== norm(S.cocina)) return false;
     if (S.volveria && d.volveria !== 'si') return false;
+    if (S.compartidas && !it.grupo) return false;
     if (q) {
       const txt = norm([it.titulo, d.lugar, d.cocina, d.barrio, d.direccion, it.notas, d.con_quien, (it.etiquetas || []).join(' ')].join(' '));
       if (!q.split(/\s+/).every(p => txt.includes(p))) return false;
@@ -252,6 +253,7 @@ function render() {
     `<button class="chip ${!S.modalidad ? 'on' : ''}" data-mod="">Todas</button>` +
     MODALIDADES.map(m => `<button class="chip ${S.modalidad === m.id ? 'on' : ''}" data-mod="${m.id}">${m.ico} ${m.txt}</button>`).join('') +
     `<span class="sep"></span><button class="chip ${S.volveria ? 'on' : ''}" data-volv="1">👍 Volvería</button>` +
+    (NUBE ? `<button class="chip ${S.compartidas ? 'on' : ''}" data-comp="1">👥 Compartidas</button>` : '') +
     (cocinas.length ? `<span class="sep"></span>` + cocinas.map(c => `<button class="chip ${norm(S.cocina) === norm(c) ? 'on' : ''}" data-coc="${esc(c)}">${esc(c)}</button>`).join('') : '');
   $('orden').value = S.orden;
 
@@ -400,11 +402,11 @@ const linkMaps = d => d.maps_url || (d.lat != null ? `https://www.google.com/map
   : d.lugar ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([d.lugar, d.direccion].filter(Boolean).join(' '))}` : '');
 const linkComoLlegar = d => d.lat != null ? `https://www.google.com/maps/dir/?api=1&destination=${d.lat},${d.lng}` : '';
 
-function verItem(id) {
-  const it = S.items.find(i => i.id === id); if (!it) return;
+// Lista de datos de una comida para mostrar (la propia o la reseña de un amigo)
+function datosDe(it) {
   const d = it.datos || {};
   const pp = d.precio != null && d.personas > 1 ? d.precio / d.personas : null;
-  const datos = [
+  return [
     ['Precio', d.precio != null ? fmtPrecio(d.precio, d.moneda) + (d.personas > 1 ? ` (${d.personas} pers. · ${fmtPrecio(pp, d.moneda)} c/u)` : '') : null],
     ['Precio / calidad', d.precio_calidad != null ? fmtNota(d.precio_calidad) + ' / 10' : null],
     ['Cómo fue', MODALIDADES.find(m => m.id === d.modalidad)?.txt + (d.modalidad === 'delivery' && d.app ? ` (${d.app})` : '')],
@@ -419,6 +421,12 @@ function verItem(id) {
     ['Con quién', d.con_quien],
     ['Fecha', it.fecha ? fmtFecha(it.fecha) : null],
   ].filter(([, v]) => v && !String(v).startsWith('undefined'));
+}
+
+function verItem(id) {
+  const it = S.items.find(i => i.id === id); if (!it) return;
+  const d = it.datos || {};
+  const datos = datosDe(it);
   const fotos = it.fotos || [];
   const maps = linkMaps(d), llegar = linkComoLlegar(d);
   abrirHoja(`
@@ -1160,6 +1168,7 @@ document.addEventListener('click', async e => {
   if (ds.v) { S.vista = ds.v; render(); return; }
   if (ds.mod !== undefined) { S.modalidad = ds.mod; render(); return; }
   if (ds.volv) { S.volveria = !S.volveria; render(); return; }
+  if (ds.comp) { S.compartidas = !S.compartidas; render(); return; }
   if (ds.coc !== undefined) { S.cocina = norm(S.cocina) === norm(ds.coc) ? '' : ds.coc; render(); return; }
   if (ds.zoom) { $('visor-img').src = t.src; $('visor').classList.remove('hidden'); return; }
   if (t.classList.contains('pop-btn')) { e.preventDefault(); if (ds.lugar) verLugar(ds.lugar); else verItem(ds.id); return; }
@@ -1429,7 +1438,7 @@ async function mostrarGrupo(it) {
   const box = $('det-grupo'); if (!box || !it.grupo) return;
   try {
     const [{ data: otros }, { data: comps }] = await Promise.all([
-      sb.from('items').select('id,user_id,titulo,puntaje,notas,datos').eq('grupo', it.grupo).neq('user_id', USER.id).eq('borrado', false),
+      sb.from('items').select('id,user_id,titulo,puntaje,notas,datos,fecha,fotos,etiquetas').eq('grupo', it.grupo).neq('user_id', USER.id).eq('borrado', false),
       sb.from('compartidos').select('para,estado').eq('item_id', it.id).eq('de', USER.id),
     ]);
     if (!$('det-grupo')) return;
@@ -1439,8 +1448,14 @@ async function mostrarGrupo(it) {
       <div class="grupo-fila"><span class="nota chica ${claseNota(it.puntaje)}">${fmtNota(it.puntaje)}</span><div><b>Vos</b> · ${esc(it.titulo)}</div></div>
       ${(otros || []).map(o => `<div class="grupo-fila"><span class="nota chica ${claseNota(o.puntaje)}">${fmtNota(o.puntaje)}</span>
         <div><b>${esc(primerNombre(o.user_id))}</b> · ${esc(o.titulo)}${o.datos?.precio_calidad != null ? ` · P/C ${fmtNota(o.datos.precio_calidad)}` : ''}
-        ${o.notas ? `<div class="small muted">${esc(o.notas)}</div>` : ''}</div></div>`).join('')}
+        ${o.notas ? `<div class="small muted">${esc(o.notas)}</div>` : ''}
+        <details class="resena"><summary>Ver todo lo que puso</summary>
+          ${(o.fotos || []).length ? `<div class="fotos">${o.fotos.map(k => `<div class="foto"><img data-foto="${esc(fotoChica(k))}" alt=""></div>`).join('')}</div>` : ''}
+          <div class="datos">${datosDe(o).filter(([k]) => k !== 'Precio / calidad').map(([k, v]) => `<div><span>${k}</span><b>${esc(v)}</b></div>`).join('')}</div>
+          ${o.etiquetas?.length ? `<div class="chips">${o.etiquetas.map(t => `<span class="chip">${esc(t)}</span>`).join('')}</div>` : ''}
+        </details></div></div>`).join('')}
       ${faltan.length ? `<div class="small muted">Falta que puntúe: ${esc(faltan.join(', '))}</div>` : ''}</div>`;
+    hidratarFotos(box);
   } catch (e) { /* sin conexión */ }
 }
 

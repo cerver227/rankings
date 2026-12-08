@@ -194,3 +194,6 @@ main{max-width:640px;margin:0 auto;padding:4px 16px 16px}
 .grupo-fila{display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-top:1px solid var(--line)}
 .grupo-fila:first-of-type{border-top:0}
 
+.resena{margin-top:6px}
+.resena summary{color:var(--accent);font-weight:600;cursor:pointer;font-size:14px}
+.resena .datos,.resena .fotos,.resena .chips{margin-top:8px}
