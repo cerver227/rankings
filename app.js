@@ -884,7 +884,7 @@ async function autoLugar() {
   const caja = $('f-geo-res'); if (!caja || !F) return;
   const res = F.geoRes || [];
   const delivery = d.modalidad === 'delivery', casa = miCasa();
-  const coincide = x => { const a = norm(x.name), b = norm(lugar); return a && b && (a.includes(b) || b.includes(a)); };
+  const junto = v => norm(v).replace(/[^a-z0-9]/g, ''), coincide = x => { const a = junto(x.name), b = junto(lugar); return a && b && (a.includes(b) || b.includes(a)); };
   let i = -1, porque = '';
   if (delivery) {
     if (casa && res[0] && res[0]._km < 15) { i = 0; porque = `la sucursal más cercana a tu casa (a ${fmtKm(res[0]._km)})`; }
