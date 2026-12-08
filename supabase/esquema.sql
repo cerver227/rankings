@@ -122,3 +122,107 @@ begin
 end $$;
 revoke all on function public.usar_ia(int, int) from public, anon;
 grant execute on function public.usar_ia(int, int) to authenticated;
+
+-- =====================================================================
+--  Amigos y comidas compartidas
+-- =====================================================================
+
+-- Tope de IA propio de cada usuario (si está vacío, usa el de la función)
+alter table public.autorizados add column if not exists max_dia int;
+alter table public.autorizados add column if not exists max_mes int;
+
+-- Perfil visible para los demás usuarios de la app (nombre y foto de Google)
+create table if not exists public.perfiles (
+  user_id  uuid primary key default auth.uid() references auth.users on delete cascade,
+  email    text not null default '',
+  nombre   text not null default '',
+  avatar   text not null default '',
+  actualizado timestamptz not null default now()
+);
+alter table public.perfiles enable row level security;
+revoke all on public.perfiles from anon;
+grant select, insert, update on public.perfiles to authenticated;
+drop policy if exists perfiles_ver on public.perfiles;
+drop policy if exists perfiles_propio_ins on public.perfiles;
+drop policy if exists perfiles_propio_upd on public.perfiles;
+create policy perfiles_ver on public.perfiles for select to authenticated using (true);
+create policy perfiles_propio_ins on public.perfiles for insert to authenticated with check (user_id = auth.uid());
+create policy perfiles_propio_upd on public.perfiles for update to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+-- Una comida compartida forma un "grupo": cada uno tiene su propia reseña con el mismo grupo
+alter table public.items add column if not exists grupo text;
+create index if not exists items_grupo on public.items (grupo) where grupo is not null;
+
+-- Invitaciones: "te comparto esta comida para que la puntúes"
+create table if not exists public.compartidos (
+  id       bigserial primary key,
+  item_id  text not null references public.items (id) on delete cascade,
+  de       uuid not null default auth.uid() references auth.users on delete cascade,
+  para     uuid not null references auth.users on delete cascade,
+  estado   text not null default 'pendiente' check (estado in ('pendiente', 'hecho', 'descartado')),
+  creado   timestamptz not null default now(),
+  unique (item_id, para)
+);
+alter table public.compartidos enable row level security;
+revoke all on public.compartidos from anon;
+grant select, insert, update, delete on public.compartidos to authenticated;
+grant usage on sequence public.compartidos_id_seq to authenticated;
+drop policy if exists comp_ver on public.compartidos;
+drop policy if exists comp_crear on public.compartidos;
+drop policy if exists comp_responder on public.compartidos;
+drop policy if exists comp_borrar on public.compartidos;
+create policy comp_ver on public.compartidos for select to authenticated using (de = auth.uid() or para = auth.uid());
+create policy comp_crear on public.compartidos for insert to authenticated
+  with check (de = auth.uid() and para <> auth.uid()
+    and exists (select 1 from public.items i where i.id = item_id and i.user_id = auth.uid()));
+create policy comp_responder on public.compartidos for update to authenticated
+  using (para = auth.uid() or de = auth.uid()) with check (para = auth.uid() or de = auth.uid());
+create policy comp_borrar on public.compartidos for delete to authenticated using (de = auth.uid() or para = auth.uid());
+
+-- Grupos en los que participo (función aparte para no hacer una política recursiva)
+create or replace function public.mis_grupos() returns setof text
+language sql stable security definer set search_path = public as $$
+  select distinct grupo from public.items where user_id = auth.uid() and grupo is not null
+$$;
+revoke all on function public.mis_grupos() from public, anon;
+grant execute on function public.mis_grupos() to authenticated;
+
+-- Además de lo propio, se puede VER (no tocar): lo que te compartieron y las reseñas de tus grupos
+drop policy if exists items_ver_amigos on public.items;
+create policy items_ver_amigos on public.items for select to authenticated using (
+  grupo in (select public.mis_grupos())
+  or id in (select c.item_id from public.compartidos c where c.para = auth.uid())
+);
+
+-- Fotos: también se ven las de las comidas que podés ver
+drop policy if exists fotos_ver on storage.objects;
+create policy fotos_ver on storage.objects for select to authenticated
+  using (bucket_id = 'fotos' and (
+    (storage.foldername(name))[1] = auth.uid()::text
+    or exists (select 1 from public.items i
+               where i.id = (storage.foldername(name))[2] and i.user_id::text = (storage.foldername(name))[1])
+  ));
+
+-- Tope de IA con valores por usuario
+create or replace function public.usar_ia(max_dia int, max_mes int) returns text
+language plpgsql security definer set search_path = public as $$
+declare n_dia int; n_mes int; a record;
+begin
+  if auth.uid() is null then return 'sin_usuario'; end if;
+  select * into a from public.autorizados where lower(email) = lower(auth.jwt() ->> 'email');
+  if not found then return 'no_autorizado'; end if;
+  max_dia := coalesce(a.max_dia, max_dia);
+  max_mes := coalesce(a.max_mes, max_mes);
+  perform pg_advisory_xact_lock(hashtext(auth.uid()::text));
+  select count(*) into n_dia from public.uso_ia
+    where user_id = auth.uid() and creado > now() - interval '24 hours';
+  select count(*) into n_mes from public.uso_ia
+    where user_id = auth.uid()
+      and creado >= (date_trunc('month', now() at time zone 'America/Argentina/Buenos_Aires') at time zone 'America/Argentina/Buenos_Aires');
+  if n_dia >= max_dia then return 'dia'; end if;
+  if n_mes >= max_mes then return 'mes'; end if;
+  insert into public.uso_ia (user_id) values (auth.uid());
+  return 'ok';
+end $$;
+revoke all on function public.usar_ia(int, int) from public, anon;
+grant execute on function public.usar_ia(int, int) to authenticated;
