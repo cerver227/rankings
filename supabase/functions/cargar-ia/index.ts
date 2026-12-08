@@ -111,6 +111,37 @@ Deno.serve(async (req) => {
 
     const form = await req.formData();
 
+    // Búsqueda de locales en Google Places (clave en el secreto GOOGLE_PLACES_KEY, tope diario en Google Cloud).
+    // No usa OpenAI ni cuenta como uso.
+    const buscar = String(form.get('buscar_lugar') || '').trim().slice(0, 200);
+    if (buscar) {
+      const gkey = Deno.env.get('GOOGLE_PLACES_KEY');
+      if (!gkey) return json({ error: 'sin_google' }, 501);
+      const lat = Number(form.get('lat')), lng = Number(form.get('lng'));
+      const body: Record<string, unknown> = { textQuery: buscar, languageCode: 'es', regionCode: 'AR', pageSize: 8 };
+      if (isFinite(lat) && isFinite(lng) && (lat || lng)) {
+        body.locationBias = { circle: { center: { latitude: lat, longitude: lng }, radius: 30000 } };
+      }
+      const r = await fetch('https://places.googleapis.com/v1/places:searchText', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json', 'X-Goog-Api-Key': gkey,
+          'X-Goog-FieldMask': 'places.displayName,places.formattedAddress,places.location,places.googleMapsUri',
+        },
+        body: JSON.stringify(body),
+      });
+      const j = await r.json();
+      if (r.status === 429) return json({ error: 'tope_google' }, 429);
+      if (!r.ok) return json({ error: 'Google: ' + (j?.error?.message || r.status) }, 502);
+      const lugares = (j.places || []).filter((p: any) => p.location).map((p: any) => ({
+        nombre: p.displayName?.text || '',
+        direccion: String(p.formattedAddress || '').replace(/,\s*Argentina$/, ''),
+        lat: p.location.latitude, lng: p.location.longitude,
+        maps_url: p.googleMapsUri || '',
+      }));
+      return json({ lugares });
+    }
+
     // Link corto de Google Maps (maps.app.goo.gl): lo abre y devuelve el link largo, que trae la ubicación.
     // No usa OpenAI ni cuenta como uso.
     const linkMaps = String(form.get('link_maps') || '').trim();

@@ -886,6 +886,7 @@ function elegirGeo(i) {
   if (r.name && !$('f-lugar').value.trim()) $('f-lugar').value = r.name;
   $('f-direccion').value = direccionDe(r.address) || r.display_name;
   $('f-barrio').value = barrioDe(r.address) || $('f-barrio').value;
+  if (r.maps_url && !$('f-maps').value.trim()) $('f-maps').value = r.maps_url;
   ponerUbicacion(r.lat, r.lon, null);
 }
 function marcarCocina() {
@@ -1019,6 +1020,15 @@ async function puntoReferencia() {
   return BA;
 }
 
+async function buscarGoogle(q, p) {
+  try {
+    const fd = new FormData();
+    fd.append('buscar_lugar', q); fd.append('lat', p.lat); fd.append('lng', p.lng);
+    const res = await iaLlamar(fd);
+    return (res.lugares || []).map(l => ({ name: l.nombre, display_name: l.direccion, lat: l.lat, lon: l.lng, address: null, maps_url: l.maps_url, google: true }));
+  } catch (e) { return []; }
+}
+
 async function buscarGeo() {
   const q = $('f-buscar-geo').value.trim() || [$('f-lugar').value, $('f-barrio').value].filter(Boolean).join(' ');
   if (!q) { toast('Escribí un lugar o dirección'); return; }
@@ -1027,8 +1037,10 @@ async function buscarGeo() {
     const p = await puntoReferencia();
     const caja = km => { const dLat = km / 111, dLng = km / (111 * Math.cos(p.lat * Math.PI / 180)); return `${p.lng - dLng},${p.lat + dLat},${p.lng + dLng},${p.lat - dLat}`; };
     const qq = encodeURIComponent(q);
-    // 1) a menos de ~30 km  2) hasta ~150 km  3) cualquier lugar de Argentina (y si no, del mundo)
-    let res = await nominatim(`search?q=${qq}&limit=10&countrycodes=ar&bounded=1&viewbox=${caja(30)}`);
+    // Primero Google (tiene todos los locales); si no hay clave, se pasó del tope o falla, el mapa gratuito
+    let res = NUBE ? await buscarGoogle(q, p) : [];
+    // Mapa gratuito: 1) a menos de ~30 km  2) hasta ~150 km  3) cualquier lugar de Argentina (y si no, del mundo)
+    if (!res.length) res = await nominatim(`search?q=${qq}&limit=10&countrycodes=ar&bounded=1&viewbox=${caja(30)}`);
     if (!res.length) res = await nominatim(`search?q=${qq}&limit=10&countrycodes=ar&bounded=1&viewbox=${caja(150)}`);
     if (!res.length) res = await nominatim(`search?q=${qq}&limit=10&countrycodes=ar&viewbox=${caja(30)}`);
     if (!res.length) res = await nominatim(`search?q=${qq}&limit=6&viewbox=${caja(30)}`);
@@ -1039,7 +1051,7 @@ async function buscarGeo() {
     $('f-geo-res').innerHTML = F.geoRes.length ? F.geoRes.map((r, i) => `<button type="button" data-geo="${i}"><b>${esc(r.name || direccionDe(r.address) || r.display_name.split(',')[0])}</b>
       <span class="small muted">a ${fmtKm(r._km)} · ${esc(r.display_name)}</span></button>`).join('')
       : '<span class="small muted">No encontré nada en el mapa gratuito.</span>';
-    $('f-geo-res').insertAdjacentHTML('beforeend', `<span class="small muted geo-google">¿No está? <a href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}" target="_blank" rel="noopener">Buscalo en Google Maps</a>, tocá <b>Compartir → Copiar enlace</b> y pegalo abajo en "Link de Google Maps".</span>`);
+    if (!F.geoRes[0]?.google) $('f-geo-res').insertAdjacentHTML('beforeend', `<span class="small muted geo-google">¿No está? <a href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}" target="_blank" rel="noopener">Buscalo en Google Maps</a>, tocá <b>Compartir → Copiar enlace</b> y pegalo abajo en "Link de Google Maps".</span>`);
   } catch (e) { $('f-geo-res').innerHTML = '<span class="small muted">No se pudo buscar (¿sin conexión?).</span>'; }
 }
 
