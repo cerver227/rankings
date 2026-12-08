@@ -104,6 +104,36 @@ Deno.serve(async (req) => {
     if (!key) return json({ error: 'Falta cargar la clave de OpenAI (secreto OPENAI_API_KEY) en Supabase.' }, 500);
 
     const form = await req.formData();
+
+    // Link corto de Google Maps (maps.app.goo.gl): lo abre y devuelve el link largo, que trae la ubicación.
+    // No usa OpenAI ni cuenta como uso.
+    const linkMaps = String(form.get('link_maps') || '').trim();
+    if (linkMaps) {
+      let u: URL;
+      try { u = new URL(linkMaps); } catch { return json({ error: 'Link inválido' }, 400); }
+      const corto = (h: URL) => h.hostname === 'maps.app.goo.gl' || (h.hostname === 'goo.gl' && h.pathname.startsWith('/maps'));
+      if (!corto(u)) return json({ error: 'Solo links de Google Maps' }, 400);
+      for (let i = 0; i < 5; i++) {
+        const r = await fetch(u.toString(), { redirect: 'manual', headers: { 'User-Agent': 'Mozilla/5.0' } });
+        const loc = r.headers.get('location');
+        await r.body?.cancel();
+        if (!loc) break;
+        u = new URL(loc, u);
+        if (u.hostname.startsWith('consent.') && u.searchParams.get('continue')) u = new URL(u.searchParams.get('continue')!);
+        if (!/(^|\.)google\.[a-z.]+$|(^|\.)goo\.gl$/.test(u.hostname)) return json({ error: 'El link no lleva a Google Maps' }, 400);
+        if (/!3d-?\d|@-?\d+\.\d+,-?\d+\.\d+/.test(u.toString())) break;
+      }
+      // Si el link largo no trae coordenadas, las busca en la página de Google Maps
+      let final = u.toString();
+      if (!/!3d-?\d|@-?\d+\.\d+,-?\d+\.\d+/.test(final)) {
+        try {
+          const html = await (await fetch(final, { headers: { 'User-Agent': 'Mozilla/5.0', 'Accept-Language': 'es' } })).text();
+          const m = html.match(/center=(-?\d+\.\d+)%2C(-?\d+\.\d+)/) || html.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/) || html.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
+          if (m) final += (final.includes('?') ? '&' : '?') + `ll=${m[1]},${m[2]}`;
+        } catch { /* sin coordenadas */ }
+      }
+      return json({ url: final });
+    }
     const foto = form.get('foto');
     const relato = String(form.get('texto') || '').trim().slice(0, 8000);
     const hoy = String(form.get('hoy') || new Date().toISOString().slice(0, 10));

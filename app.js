@@ -847,6 +847,26 @@ function parsearLinkMaps(u) {
   return m ? { lat: +m[1], lng: +m[2] } : null;
 }
 
+const esLinkCorto = u => /^https?:\/\/(maps\.app\.goo\.gl|goo\.gl\/maps)\//i.test((u || '').trim());
+// Los links de "Compartir" del celu son cortos y no traen la ubicación: el servidor los abre y la saca de ahí
+async function resolverLinkCorto(u) {
+  const ok = $('f-ubic-ok'); if (ok) ok.innerHTML = '<span class="small muted">Leyendo el link de Google Maps…</span>';
+  try {
+    const fd = new FormData(); fd.append('link_maps', u);
+    const res = await iaLlamar(fd);
+    if (!F || $('f-maps').value.trim() !== u) return;
+    const p = parsearLinkMaps(res.url || '');
+    if (!p) throw new Error('El link no trae la ubicación.');
+    let info = null;
+    try { info = await nominatim(`reverse?lat=${p.lat}&lon=${p.lng}&zoom=18`); } catch (e) {}
+    if (!F) return;
+    const nombre = decodeURIComponent((res.url.match(/\/maps\/place\/([^/@]+)/) || [])[1] || '').replace(/\+/g, ' ');
+    if (nombre && !$('f-lugar').value.trim()) $('f-lugar').value = nombre;
+    ponerUbicacion(p.lat, p.lng, info);
+    toast('Ubicación sacada del link');
+  } catch (e) { if (ok) ok.innerHTML = '<span class="small muted">⚠️ No pude leer ese link: ' + esc(e.message || e) + '</span>'; }
+}
+
 function actualizarUbicForm() {
   const d = F.it.datos;
   const tiene = d.lat != null && d.lng != null;
@@ -891,6 +911,7 @@ function estoyAca() {
   navigator.geolocation.getCurrentPosition(async p => {
     const { latitude: lat, longitude: lng } = p.coords;
     F.posicion = { lat, lng };
+    guardarPosicion(F.posicion);
     let info = null;
     try { info = await nominatim(`reverse?lat=${lat}&lon=${lng}&zoom=18`); } catch (e) {}
     if (!F) return;
@@ -899,20 +920,59 @@ function estoyAca() {
   }, err => toast(err.code === 1 ? 'No diste permiso de ubicación' : 'No se pudo obtener la ubicación'), { enableHighAccuracy: true, timeout: 15000 });
 }
 
+// ---- Búsqueda de lugares: primero cerca tuyo, después en Argentina, ordenado por distancia ----
+const BA = { lat: -34.6037, lng: -58.3816 }; // si no hay nada mejor, Buenos Aires
+function distKm(a, b) {
+  const R = 6371, rad = x => x * Math.PI / 180;
+  const dLat = rad(b.lat - a.lat), dLng = rad(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+const fmtKm = km => km < 1 ? Math.round(km * 1000 / 50) * 50 + ' m' : (km < 10 ? km.toFixed(1).replace('.', ',') : Math.round(km)) + ' km';
+function guardarPosicion(p) { try { localStorage.setItem('rk.pos', JSON.stringify({ lat: p.lat, lng: p.lng, t: Date.now() })); } catch (e) {} }
+// La ubicación del celu, solo si ya diste permiso antes (no muestra ningún cartel)
+async function posicionSilenciosa() {
+  try {
+    if (!navigator.geolocation || !navigator.permissions) return null;
+    const st = await navigator.permissions.query({ name: 'geolocation' });
+    if (st.state !== 'granted') return null;
+    return await new Promise(res => navigator.geolocation.getCurrentPosition(
+      x => res({ lat: x.coords.latitude, lng: x.coords.longitude }), () => res(null), { timeout: 4000, maximumAge: 600000 }));
+  } catch (e) { return null; }
+}
+// Punto de referencia: tu ubicación, la de esta ficha, la última conocida o tus lugares ya cargados
+async function puntoReferencia() {
+  if (F.posicion) return F.posicion;
+  if (F.it.datos.lat != null) return { lat: F.it.datos.lat, lng: F.it.datos.lng };
+  const ahora = await posicionSilenciosa();
+  if (ahora) { F.posicion = ahora; guardarPosicion(ahora); return ahora; }
+  try { const g = JSON.parse(localStorage.getItem('rk.pos') || 'null'); if (g && Date.now() - g.t < 30 * 864e5) return g; } catch (e) {}
+  const conGeo = itemsSeccion().filter(i => i.datos?.lat != null);
+  if (conGeo.length) return { lat: conGeo.reduce((s, i) => s + i.datos.lat, 0) / conGeo.length, lng: conGeo.reduce((s, i) => s + i.datos.lng, 0) / conGeo.length };
+  return BA;
+}
+
 async function buscarGeo() {
   const q = $('f-buscar-geo').value.trim() || [$('f-lugar').value, $('f-barrio').value].filter(Boolean).join(' ');
   if (!q) { toast('Escribí un lugar o dirección'); return; }
-  $('f-geo-res').innerHTML = '<span class="small muted">Buscando…</span>';
+  $('f-geo-res').innerHTML = '<span class="small muted">Buscando cerca tuyo…</span>';
   try {
-    let extra = '';
-    const p = F.posicion || (F.it.datos.lat != null ? { lat: F.it.datos.lat, lng: F.it.datos.lng } : null);
-    if (p) extra = `&viewbox=${p.lng - 0.3},${p.lat + 0.3},${p.lng + 0.3},${p.lat - 0.3}`;
-    const res = await nominatim(`search?q=${encodeURIComponent(q)}&limit=6${extra}`);
+    const p = await puntoReferencia();
+    const caja = km => { const dLat = km / 111, dLng = km / (111 * Math.cos(p.lat * Math.PI / 180)); return `${p.lng - dLng},${p.lat + dLat},${p.lng + dLng},${p.lat - dLat}`; };
+    const qq = encodeURIComponent(q);
+    // 1) a menos de ~30 km  2) hasta ~150 km  3) cualquier lugar de Argentina (y si no, del mundo)
+    let res = await nominatim(`search?q=${qq}&limit=10&countrycodes=ar&bounded=1&viewbox=${caja(30)}`);
+    if (!res.length) res = await nominatim(`search?q=${qq}&limit=10&countrycodes=ar&bounded=1&viewbox=${caja(150)}`);
+    if (!res.length) res = await nominatim(`search?q=${qq}&limit=10&countrycodes=ar&viewbox=${caja(30)}`);
+    if (!res.length) res = await nominatim(`search?q=${qq}&limit=6&viewbox=${caja(30)}`);
     if (!F) return;
-    F.geoRes = res;
-    $('f-geo-res').innerHTML = res.length ? res.map((r, i) => `<button type="button" data-geo="${i}"><b>${esc(r.name || direccionDe(r.address) || r.display_name.split(',')[0])}</b>
-      <span class="small muted">${esc(r.display_name)}</span></button>`).join('')
-      : '<span class="small muted">No encontré nada. Probá con la dirección, o pegá el link de Google Maps.</span>';
+    res.forEach(r => r._km = distKm(p, { lat: +r.lat, lng: +r.lon }));
+    res.sort((a, b) => a._km - b._km);
+    F.geoRes = res.slice(0, 6);
+    $('f-geo-res').innerHTML = F.geoRes.length ? F.geoRes.map((r, i) => `<button type="button" data-geo="${i}"><b>${esc(r.name || direccionDe(r.address) || r.display_name.split(',')[0])}</b>
+      <span class="small muted">a ${fmtKm(r._km)} · ${esc(r.display_name)}</span></button>`).join('')
+      : '<span class="small muted">No encontré nada en el mapa gratuito.</span>';
+    $('f-geo-res').insertAdjacentHTML('beforeend', `<span class="small muted geo-google">¿No está? <a href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}" target="_blank" rel="noopener">Buscalo en Google Maps</a>, tocá <b>Compartir → Copiar enlace</b> y pegalo abajo en "Link de Google Maps".</span>`);
   } catch (e) { $('f-geo-res').innerHTML = '<span class="small muted">No se pudo buscar (¿sin conexión?).</span>'; }
 }
 
@@ -1002,6 +1062,7 @@ document.addEventListener('input', e => {
   if (t.id === 'f-maps') {
     const p = parsearLinkMaps(t.value);
     if (p) ponerUbicacion(p.lat, p.lng, null);
+    else if (NUBE && esLinkCorto(t.value)) { clearTimeout(F.tLink); F.tLink = setTimeout(() => resolverLinkCorto(t.value.trim()), 400); }
   }
 });
 // Un toque en la barra (sin arrastrar) también cuenta como puntaje
