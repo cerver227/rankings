@@ -193,7 +193,7 @@ async function prepararFoto(file) {
 //  Estado y vistas
 // =====================================================================
 const S = {
-  items: [], seccion: 'comidas', vista: 'lista', orden: localStorage.getItem('rk.orden') || 'puntaje',
+  items: [], seccion: 'comidas', vista: 'lista', orden: localStorage.getItem('rk.orden2') || 'fecha',
   q: '', modalidad: '', cocina: '', volveria: false,
 };
 const itemsSeccion = () => S.items.filter(i => i.seccion === S.seccion);
@@ -217,7 +217,7 @@ function filtrados() {
   const ord = {
     puntaje: (a, b) => nulosAlFinal(a, b, i => i.puntaje, -1) || porFecha(a, b),
     pc: (a, b) => nulosAlFinal(a, b, i => i.datos?.precio_calidad, -1) || nulosAlFinal(a, b, i => i.puntaje, -1),
-    fecha: porFecha,
+    fecha: (a, b) => (b.creado || '').localeCompare(a.creado || '') || porFecha(a, b),   // lo último que cargaste, primero
     barato: (a, b) => nulosAlFinal(a, b, precioP, 1),
     caro: (a, b) => nulosAlFinal(a, b, precioP, -1),
     az: (a, b) => (a.titulo || '').localeCompare(b.titulo || '', 'es'),
@@ -1204,7 +1204,7 @@ $('btn-nuevo').onclick = () => {
   abrirForm(nuevoItem(), true);
 };
 $('buscar').addEventListener('input', e => { S.q = e.target.value; render(); });
-$('orden').addEventListener('change', e => { S.orden = e.target.value; localStorage.setItem('rk.orden', S.orden); render(); });
+$('orden').addEventListener('change', e => { S.orden = e.target.value; localStorage.setItem('rk.orden2', S.orden); render(); });
 
 // ---------- Menú ----------
 $('btn-menu').onclick = e => {
