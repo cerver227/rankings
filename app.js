@@ -1130,7 +1130,7 @@ function logoDe(web) {
 function logoListo(img) { if (img.naturalWidth < 32) img.closest('.logo-box')?.classList.add('sin-logo'); else img.closest('.logo-box')?.classList.add('con-logo'); }
 function imgLogo(web, cls = 'logo') {
   const u = web && logoDe(web);
-  return u ? `<img class="${cls}" src="${esc(u)}" alt="" loading="lazy" referrerpolicy="no-referrer" onload="logoListo(this)" onerror="this.closest('.logo-box')?.classList.add('sin-logo')">` : '';
+  return u ? `<img class="${cls}" src="${esc(u)}" alt="" referrerpolicy="no-referrer" onload="logoListo(this)" onerror="this.closest('.logo-box')?.classList.add('sin-logo')">` : '';
 }
 
 // Una vez por carga: busca la web de hasta 12 lugares tuyos que todavía no la tienen (cargados antes de esto)
