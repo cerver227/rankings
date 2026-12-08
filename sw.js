@@ -1,5 +1,5 @@
 // Permite que la app abra sin internet. Subí la versión al cambiar archivos.
-const CACHE = 'rankings-v19';
+const CACHE = 'rankings-v20';
 const FILES = ['./', './index.html', './app.js', './estilos.css', './config.js', './manifest.json', './icon.svg',
   './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 const CDN = 'https://cdn.jsdelivr.net/';

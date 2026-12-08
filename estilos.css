@@ -193,3 +193,5 @@ main{max-width:640px;margin:0 auto;padding:4px 16px 16px}
 .amigo img,.amigo .av{width:32px;height:32px;border-radius:50%;object-fit:cover;display:inline-grid;place-items:center;background:var(--chip)}
 .grupo-fila{display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-top:1px solid var(--line)}
 .grupo-fila:first-of-type{border-top:0}
+
+.fotos-archivos { display: block; margin-top: 4px; text-align: left; }
