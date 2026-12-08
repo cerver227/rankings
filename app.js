@@ -1413,4 +1413,4 @@ $('btn-google').onclick = () => sb.auth.signInWithOAuth({ provider: 'google',
   });
 })();
 
-if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
