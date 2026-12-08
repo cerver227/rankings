@@ -13,6 +13,30 @@ const BUCKET = 'fotos';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
+const junto = v => norm(v).replace(/[^a-z0-9]/g, '');
+// Precio: d.precio + d.personas = la cuenta total de la salida (con todo), la misma para todos; d.precio_plato = lo que salió tu plato
+const porPersona = d => d?.precio != null ? d.precio / (d.personas || 1) : null;
+const precioRef = d => porPersona(d) ?? d?.precio_plato ?? null;
+// Lo que queda del nombre después de la marca: "SushiClub Caballito" - "Sushi Club" = "Caballito"
+function cortarDesde(s, n) { let c = 0, i = 0; while (i < s.length && c < n) { if (/[a-z0-9]/.test(norm(s[i]))) c++; i++; } return s.slice(i); }
+const limpiarSuc = s => String(s || '').replace(/^[\s\-–—|·,:()]+|[\s\-–—|·,:()]+$/g, '').replace(/^(sucursal|suc\.?)\s+/i, '').trim();
+function restoNombre(lugar, marca) { const a = junto(lugar), b = junto(marca); return b && a.length > b.length && a.startsWith(b) ? limpiarSuc(cortarDesde(lugar, b.length)) : ''; }
+// Separa el nombre de Google en marca + sucursal: usa una marca que ya tengas, o lo que comparten las sucursales que trajo la búsqueda
+function separarMarca(nombre, otrosNombres = []) {
+  const J = junto(nombre);
+  const marcas = [...new Set([...S.items, ...S.otros].map(i => i.datos?.lugar).filter(Boolean))]
+    .filter(m => { const j = junto(m); return j.length >= 4 && J.length > j.length && J.startsWith(j); })
+    .sort((a, b) => junto(a).length - junto(b).length);
+  if (marcas[0]) return { marca: marcas[0], sucursal: restoNombre(nombre, marcas[0]) };
+  const pal = nombre.trim().split(/\s+/), otros = otrosNombres.filter(o => o && junto(o) !== J).map(o => o.trim().split(/\s+/));
+  for (let k = pal.length - 1; k >= 1; k--) {
+    const pre = junto(pal.slice(0, k).join(' '));
+    if (pre.length < 4) continue;
+    const n = otros.filter(o => o.length > k - 1 && junto(o.slice(0, k).join(' ')) === pre).length;
+    if (n >= (k === 1 ? 2 : 1)) return { marca: pal.slice(0, k).join(' '), sucursal: limpiarSuc(pal.slice(k).join(' ')) };
+  }
+  return { marca: nombre, sucursal: '' };
+}
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const hoyISO = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
 const num = v => (v === '' || v == null || isNaN(+v)) ? null : +v;
@@ -201,12 +225,18 @@ const S = {
 const itemsSeccion = () => S.items.filter(i => i.seccion === S.seccion);
 const esMio = it => !it.user_id || it.user_id === USER?.id;
 // Comida que comparte salida con alguien más (se unió a otra o alguien se sumó a la mía)
-const esCompartida = it => (it.grupo && it.grupo !== it.id) || S.otros.some(o => o.grupo === it.grupo);
+// Compartida = en la salida hay alguien más (no cuenta un segundo plato tuyo en tu propia salida)
+const esCompartida = it => S.otros.some(o => o.grupo === it.grupo) || (!!it.grupo && it.grupo !== it.id && !S.items.some(i => i.id === it.grupo));
 // Lo que se ve en la vista Amigos: lo visible de los amigos y lo mío que ven mis grupos
 const itemsAmigos = () => [...S.otros, ...S.items.filter(i => (i.ver && i.ver !== 'yo') || esCompartida(i))].filter(i => i.seccion === S.seccion);
 const enAmigos = () => S.quien === 'amigos';
 const baseLista = () => enAmigos() ? itemsAmigos() : itemsSeccion();
 const deSalida = g => [...S.items, ...S.otros].filter(i => i.grupo === g || i.id === g);
+// La cuenta que ya cargó alguien de la salida (la primera que se cargó)
+function cuentaDeSalida(g, excepto) {
+  const x = deSalida(g).filter(i => i.id !== excepto && i.datos?.precio != null).sort((a, b) => (a.creado || '').localeCompare(b.creado || ''))[0];
+  return x ? { precio: x.datos.precio, personas: x.datos.personas || 1, moneda: x.datos.moneda || 'ARS', de: x.user_id } : null;
+}
 const quienEs = uidX => uidX === USER?.id || !uidX ? 'Vos' : primerNombre(uidX);
 
 function filtrados() {
@@ -218,12 +248,12 @@ function filtrados() {
     if (S.volveria && d.volveria !== 'si') return false;
     if (S.compartidas && !enAmigos() && !esCompartida(it)) return false;
     if (q) {
-      const txt = norm([it.titulo, d.lugar, d.cocina, d.barrio, d.direccion, it.notas, d.con_quien, (it.etiquetas || []).join(' '), enAmigos() ? quienEs(it.user_id) : ''].join(' '));
+      const txt = norm([it.titulo, d.lugar, d.sucursal, d.cocina, d.barrio, d.direccion, it.notas, d.con_quien, (it.etiquetas || []).join(' '), enAmigos() ? quienEs(it.user_id) : ''].join(' '));
       if (!q.split(/\s+/).every(p => txt.includes(p))) return false;
     }
     return true;
   });
-  const precioP = it => { const d = it.datos || {}; return d.precio == null ? null : d.precio / (d.personas || 1); };
+  const precioP = it => precioRef(it.datos);
   const nulosAlFinal = (a, b, f, dir) => { const x = f(a), y = f(b); if (x == null && y == null) return 0; if (x == null) return 1; if (y == null) return -1; return dir * (x - y); };
   const porFecha = (a, b) => (b.fecha || '').localeCompare(a.fecha || '') || (b.creado || '').localeCompare(a.creado || '');
   const ord = {
@@ -288,10 +318,10 @@ function render() {
 function tarjeta(it) {
   const d = it.datos || {};
   const mod = MODALIDADES.find(m => m.id === d.modalidad);
-  const pp = d.precio != null ? d.precio / (d.personas || 1) : null;
+  const pp = porPersona(d);
   const tags = [
     mod ? `${mod.ico} ${mod.txt}` : '',
-    pp != null ? `<b>${fmtPrecio(pp, d.moneda)}</b>${d.personas > 1 ? ' c/u' : ''}` : '',
+    pp != null ? `<b>${fmtPrecio(pp, d.moneda)}</b>${d.personas > 1 ? ' c/u' : ''}` : d.precio_plato != null ? `plato <b>${fmtPrecio(d.precio_plato, d.moneda)}</b>` : '',
     d.precio_calidad != null ? `P/C <b>${fmtNota(d.precio_calidad)}</b>` : '',
     d.volveria ? (VOLVERIA.find(v => v.id === d.volveria) || {}).ico : '',
     !enAmigos() && esCompartida(it) ? '👥' : '',
@@ -303,7 +333,7 @@ function tarjeta(it) {
     <div class="thumb">${foto ? `<img data-foto="${esc(fotoChica(foto))}" alt="">` : emojiDe(it)}</div>
     <div class="item-txt">
       <div class="item-t">${esc(it.titulo || 'Sin nombre')}</div>
-      <div class="item-s">${esc([d.lugar, d.barrio].filter(Boolean).join(' · ') || d.cocina || '')}</div>
+      <div class="item-s">${esc([d.lugar, d.sucursal || d.barrio].filter(Boolean).join(' · ') || d.cocina || '')}</div>
       <div class="tags">${tags.map(t => `<span>${t}</span>`).join('')}</div>
     </div>
     <span class="nota ${claseNota(it.puntaje)}">${fmtNota(it.puntaje)}</span>
@@ -315,13 +345,16 @@ function tarjetaSalida(it) {
   const todos = deSalida(it.grupo || it.id);
   const base = todos.find(esMio) || it, d = base.datos || {};
   const prom = (() => { const v = todos.map(x => x.puntaje).filter(x => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; })();
-  const quienes = todos.map(x => `${esc(quienEs(x.user_id))} <b>${fmtNota(x.puntaje)}</b>`);
+  const porQuien = new Map(); todos.forEach(x => { const k = x.user_id || 'yo'; porQuien.set(k, [...(porQuien.get(k) || []), x]); });
+  const quienes = [...porQuien.values()].map(xs => xs.length === 1 ? `${esc(quienEs(xs[0].user_id))} <b>${fmtNota(xs[0].puntaje)}</b>`
+    : `${esc(quienEs(xs[0].user_id))}: ${xs.map(x => `${esc(x.titulo || '?')} <b>${fmtNota(x.puntaje)}</b>`).join(' · ')}`);
+  const titulos = [...new Set(todos.map(x => x.titulo).filter(Boolean))];
   const foto = todos.find(x => x.fotos?.length)?.fotos[0];
   return `<button class="item" data-salida="${esc(it.grupo || it.id)}">
     <div class="thumb">${foto ? `<img data-foto="${esc(fotoChica(foto))}" alt="">` : emojiDe(base)}</div>
     <div class="item-txt">
-      <div class="item-t">${esc(base.titulo || 'Sin nombre')}</div>
-      <div class="item-s">${esc([d.lugar, d.barrio].filter(Boolean).join(' · ') || d.cocina || '')}</div>
+      <div class="item-t">${esc(titulos.join(' + ') || 'Sin nombre')}</div>
+      <div class="item-s">${esc([d.lugar, d.sucursal || d.barrio].filter(Boolean).join(' · ') || d.cocina || '')}</div>
       <div class="tags">${quienes.map(t => `<span>${t}</span>`).join('')}${base.fecha ? `<span>${fmtFecha(base.fecha)}</span>` : ''}</div>
     </div>
     <span class="nota ${claseNota(prom)}">${fmtNota(prom)}</span>
@@ -344,13 +377,14 @@ function renderLista() {
 // Agrupa las comidas por lugar
 function agruparLugares(lista) {
   // Junta el mismo lugar aunque esté escrito distinto ("Sushi Club" y "SushiClub Caballito" en la misma esquina)
-  const g = new Map(), junto = v => norm(v).replace(/[^a-z0-9]/g, '');
+  const g = new Map();
   lista.forEach(it => {
     const d = it.datos || {}; const k = norm(d.lugar); if (!k) return;
     let clave = g.has(k) ? k : null;
     if (!clave) for (const [k2, L] of g) {
       const a = junto(d.lugar), b2 = junto(L.nombre);
       const geo = L.items.find(x => x.datos?.lat != null);
+      if (a && b2 && a === b2) { clave = k2; break; }
       if (a && b2 && (a.includes(b2) || b2.includes(a)) && d.lat != null && geo && distKm({ lat: d.lat, lng: d.lng }, { lat: geo.datos.lat, lng: geo.datos.lng }) < 0.3) { clave = k2; break; }
     }
     if (!clave) { clave = k; g.set(k, { nombre: d.lugar, items: [] }); }
@@ -358,13 +392,18 @@ function agruparLugares(lista) {
   });
   const prom = (arr, f) => { const v = arr.map(f).filter(x => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
   const masComun = arr => { const c = {}; arr.filter(Boolean).forEach(x => c[x] = (c[x] || 0) + 1); return Object.entries(c).sort((a, b) => b[1] - a[1])[0]?.[0] || null; };
+  // Precio por persona: una vez por salida (la cuenta es la misma para todos los de la salida)
+  const porSalida = its => { const vistos = new Set(), v = []; its.forEach(i => { const pp = porPersona(i.datos); const k = i.grupo || i.id; if (pp != null && !vistos.has(k)) { vistos.add(k); v.push(pp); } }); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
   return [...g.values()].map(L => {
     const its = L.items.sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''));
+    // El nombre más corto es la marca ("Sushi Club" antes que "SushiClub Caballito")
+    L.nombre = its.map(i => i.datos.lugar).sort((a, b) => junto(a).length - junto(b).length)[0] || L.nombre;
+    const sucursales = sucursalesDe(its, L.nombre, prom);
     const conGeo = its.find(i => i.datos?.lat != null);
     return {
       ...L, items: its,
       puntaje: prom(its, i => i.puntaje), pc: prom(its, i => i.datos?.precio_calidad),
-      precio: prom(its, i => i.datos?.precio != null ? i.datos.precio / (i.datos.personas || 1) : null),
+      precio: porSalida(its), plato: prom(its, i => i.datos?.precio_plato), sucursales,
       moneda: its.find(i => i.datos?.moneda)?.datos.moneda || 'ARS',
       conviene: masComun(its.map(i => i.datos?.conviene)), volveria: masComun(its.map(i => i.datos?.volveria)),
       cocina: masComun(its.map(i => i.datos?.cocina)), barrio: its.find(i => i.datos?.barrio)?.datos.barrio || '',
@@ -374,6 +413,24 @@ function agruparLugares(lista) {
       web: its.find(i => i.datos?.web)?.datos.web || '',
     };
   });
+}
+
+// Sucursales de una marca: se juntan por ubicación (a menos de 300 m) o por el nombre de la sucursal
+function sucursalesDe(its, marca, prom) {
+  const suc = [];
+  its.forEach(it => {
+    const d = it.datos || {}, etq = d.sucursal || restoNombre(d.lugar, marca);
+    let s = d.lat != null ? suc.find(x => x.lat != null && distKm(x, { lat: d.lat, lng: d.lng }) < 0.3) : null;
+    if (!s && etq) s = suc.find(x => norm(x.nombre) === norm(etq) && (x.lat == null || d.lat == null));
+    if (!s && d.lat == null && !etq) s = suc.find(x => !x.nombre && x.lat == null);
+    if (!s) { s = { nombre: '', lat: null, lng: null, items: [], direccion: '', barrio: '', maps_url: '' }; suc.push(s); }
+    s.items.push(it);
+    if (!s.nombre && etq) s.nombre = etq;
+    if (s.lat == null && d.lat != null) { s.lat = d.lat; s.lng = d.lng; }
+    for (const k of ['direccion', 'barrio', 'maps_url']) if (!s[k] && d[k]) s[k] = d[k];
+  });
+  suc.forEach(s => { s.puntaje = prom(s.items, i => i.puntaje); s.titulo = s.nombre || s.barrio || (s.direccion || '').split(',')[0] || 'Sin ubicación'; });
+  return suc.sort((a, b) => b.items.length - a.items.length);
 }
 
 function renderLugares() {
@@ -388,10 +445,10 @@ function renderLugares() {
       <div class="thumb logo-box">${L.foto ? `<img data-foto="${esc(fotoChica(L.foto))}" alt="">` : '<span class="sin-foto">📍</span>'}${imgLogo(L.web, L.foto ? 'logo-mini' : 'logo-grande')}</div>
       <div class="item-txt">
         <div class="item-t">${esc(L.nombre)}</div>
-        <div class="item-s">${esc([L.cocina, L.barrio].filter(Boolean).join(' · '))}</div>
+        <div class="item-s">${esc([L.cocina, L.sucursales.length > 1 ? `${L.sucursales.length} sucursales` : (L.sucursales[0]?.nombre || L.barrio)].filter(Boolean).join(' · '))}</div>
         <div class="tags"><span><b>${L.items.length}</b> ${L.items.length === 1 ? (enAmigos() ? 'reseña' : 'comida') : (enAmigos() ? 'reseñas' : 'comidas')}</span>
           ${enAmigos() ? `<span>👥 ${esc([...new Set(L.items.map(i => quienEs(i.user_id)))].join(', '))}</span>` : ''}
-          ${L.precio != null ? `<span>~<b>${fmtPrecio(L.precio, L.moneda)}</b></span>` : ''}
+          ${L.precio != null ? `<span>~<b>${fmtPrecio(L.precio, L.moneda)}</b> c/u</span>` : L.plato != null ? `<span>plato ~<b>${fmtPrecio(L.plato, L.moneda)}</b></span>` : ''}
           ${L.pc != null ? `<span>P/C <b>${fmtNota(L.pc)}</b></span>` : ''}
           ${L.conviene ? `<span>Conviene: ${esc(txtDe(CONVIENE, L.conviene).toLowerCase())}</span>` : ''}</div>
       </div>
@@ -418,11 +475,11 @@ function renderMapa() {
   const lugares = agruparLugares(conGeo);
   const sueltos = conGeo.filter(i => !norm(i.datos?.lugar));
   const pts = [];
-  lugares.forEach(L2 => {
-    const m = L.marker([L2.lat, L2.lng], { icon: L.divIcon({ className: '', html: `<div class="pin ${claseNota(L2.puntaje)}">${fmtNota(L2.puntaje)}</div>`, iconSize: [34, 26], iconAnchor: [17, 13] }) });
-    m.bindPopup(`<b>${esc(L2.nombre)}</b><br>${L2.items.length} ${L2.items.length === 1 ? 'comida' : 'comidas'} · prom. ${fmtNota(L2.puntaje)}<br><a href="#" class="pop-btn" data-lugar="${esc(norm(L2.nombre))}">Ver lugar →</a>`);
-    m.addTo(CAPA); pts.push([L2.lat, L2.lng]);
-  });
+  lugares.forEach(L2 => L2.sucursales.filter(s => s.lat != null).forEach(s => {
+    const m = L.marker([s.lat, s.lng], { icon: L.divIcon({ className: '', html: `<div class="pin ${claseNota(s.puntaje)}">${fmtNota(s.puntaje)}</div>`, iconSize: [34, 26], iconAnchor: [17, 13] }) });
+    m.bindPopup(`<b>${esc(L2.nombre)}</b>${L2.sucursales.length > 1 && s.nombre ? ` · ${esc(s.nombre)}` : ''}<br>${s.items.length} ${s.items.length === 1 ? 'comida' : 'comidas'} · prom. ${fmtNota(s.puntaje)}<br><a href="#" class="pop-btn" data-lugar="${esc(norm(L2.nombre))}">Ver lugar →</a>`);
+    m.addTo(CAPA); pts.push([s.lat, s.lng]);
+  }));
   sueltos.forEach(it => {
     const m = L.marker([it.datos.lat, it.datos.lng], { icon: L.divIcon({ className: '', html: `<div class="pin ${claseNota(it.puntaje)}">${fmtNota(it.puntaje)}</div>`, iconSize: [34, 26], iconAnchor: [17, 13] }) });
     m.bindPopup(`<b>${esc(it.titulo)}</b><br><a href="#" class="pop-btn" data-id="${esc(it.id)}">Ver →</a>`);
@@ -456,7 +513,9 @@ function datosDe(it) {
   const d = it.datos || {};
   const pp = d.precio != null && d.personas > 1 ? d.precio / d.personas : null;
   return [
-    ['Precio', d.precio != null ? fmtPrecio(d.precio, d.moneda) + (d.personas > 1 ? ` (${d.personas} pers. · ${fmtPrecio(pp, d.moneda)} c/u)` : '') : null],
+    ['Plato', d.precio_plato != null ? fmtPrecio(d.precio_plato, d.moneda) : null],
+    ['Cuenta (con todo)', d.precio != null ? fmtPrecio(d.precio, d.moneda) + (d.personas > 1 ? ` entre ${d.personas} · ${fmtPrecio(pp, d.moneda)} c/u` : '') : null],
+    ['Sucursal', d.sucursal],
     ['Precio / calidad', d.precio_calidad != null ? fmtNota(d.precio_calidad) + ' / 10' : null],
     ['Cómo fue', MODALIDADES.find(m => m.id === d.modalidad)?.txt + (d.modalidad === 'delivery' && d.app ? ` (${d.app})` : '')],
     ['Conviene', txtDe(CONVIENE, d.conviene)],
@@ -482,7 +541,7 @@ function verItem(id) {
     <div class="hoja-top"><button class="link" data-acc="cerrar">Cerrar</button><h2></h2><button class="link" data-acc="editar" data-id="${esc(it.id)}">Editar</button></div>
     ${fotos.length ? `<div class="carrusel ${fotos.length > 1 ? 'varias' : ''}">${fotos.map(k => `<img data-foto="${esc(fotoGrande(k))}" data-zoom="1" alt="">`).join('')}</div>` : ''}
     <div class="det-cab"><div style="flex:1;min-width:0"><h2>${esc(it.titulo)}</h2>
-      <div class="muted">${esc([d.lugar, d.barrio].filter(Boolean).join(' · '))}</div>
+      <div class="muted">${esc([d.lugar, d.sucursal, d.barrio].filter(Boolean).join(' · '))}</div>
       ${NUBE && AM.equipos.length ? `<div class="small muted">${esc(txtVer(it.ver))}</div>` : ''}</div>
       <span class="nota ${claseNota(it.puntaje)}">${fmtNota(it.puntaje)}</span></div>
     <div class="bloque"><div class="datos">${datos.map(([k, v]) => `<div><span>${k}</span><b>${esc(v)}</b></div>`).join('')}</div></div>
@@ -495,7 +554,8 @@ function verItem(id) {
     ${NUBE ? `<div id="det-grupo"></div>` : ''}
     <div class="btns">
       ${NUBE ? `<button class="btn" data-acc="compartir" data-id="${esc(it.id)}">👥 Compartir</button>` : ''}
-      ${d.lugar ? `<button class="btn" data-acc="otra" data-id="${esc(it.id)}">➕ Otra comida acá</button>` : ''}
+      <button class="btn" data-acc="otro-plato" data-id="${esc(it.id)}">🍰 Otro plato en esta salida</button>
+      ${d.lugar ? `<button class="btn" data-acc="otra" data-id="${esc(it.id)}">➕ Otra vez acá</button>` : ''}
       <button class="btn peligro" data-acc="borrar" data-id="${esc(it.id)}">🗑️ Borrar</button>
     </div>`);
   hidratarFotos($('hoja-in'));
@@ -514,22 +574,27 @@ function verLugar(clave) {
   abrirHoja(`
     <div class="hoja-top"><button class="link" data-acc="cerrar">Cerrar</button><h2></h2><span style="width:50px"></span></div>
     <div class="det-cab">${L2.web && logoDe(L2.web) ? `<span class="logo-box logo-cab">${imgLogo(L2.web, 'logo-grande')}</span>` : ''}<div style="flex:1;min-width:0"><h2>${esc(L2.nombre)}</h2>
-      <div class="muted">${esc([L2.cocina, L2.barrio].filter(Boolean).join(' · '))}</div></div>
+      <div class="muted">${esc([L2.cocina, L2.sucursales.length > 1 ? `${L2.sucursales.length} sucursales` : (L2.sucursales[0]?.nombre || L2.barrio)].filter(Boolean).join(' · '))}</div></div>
       <span class="nota ${claseNota(L2.puntaje)}">${fmtNota(L2.puntaje)}</span></div>
     <div class="bloque"><div class="datos">
       <div><span>${enAmigos() ? 'Reseñas' : 'Comidas puntuadas'}</span><b>${L2.items.length}</b></div>
       ${enAmigos() ? `<div><span>Fueron</span><b>${esc([...new Set(L2.items.map(i => quienEs(i.user_id)))].join(', '))}</b></div>` : ''}
-      <div><span>Precio promedio</span><b>${L2.precio != null ? fmtPrecio(L2.precio, L2.moneda) : '–'}</b></div>
+      <div><span>Por persona (con todo)</span><b>${L2.precio != null ? fmtPrecio(L2.precio, L2.moneda) : '–'}</b></div>
+      ${L2.plato != null ? `<div><span>Plato promedio</span><b>${fmtPrecio(L2.plato, L2.moneda)}</b></div>` : ''}
       <div><span>Precio / calidad</span><b>${fmtNota(L2.pc)}</b></div>
       <div><span>Conviene</span><b>${esc(txtDe(CONVIENE, L2.conviene) || '–')}</b></div>
       <div><span>¿Volvería?</span><b>${esc(txtDe(VOLVERIA, L2.volveria) || '–')}</b></div>
       <div><span>Última vez</span><b>${fmtFecha(L2.ultima) || '–'}</b></div>
-    </div>${L2.direccion ? `<div class="small muted" style="margin-top:10px">${esc(L2.direccion)}</div>` : ''}
+    </div>${L2.sucursales.length > 1 ? '' : `${L2.direccion ? `<div class="small muted" style="margin-top:10px">${esc(L2.direccion)}</div>` : ''}
     ${maps ? `<div class="btns" style="margin-top:10px"><a class="btn" href="${esc(maps)}" target="_blank" rel="noopener">🗺️ Ver en Maps</a>
       ${L2.lat != null ? `<a class="btn" href="${esc(linkComoLlegar(L2))}" target="_blank" rel="noopener">🧭 Cómo llegar</a>` : ''}
-      ${L2.web ? `<a class="btn" href="${esc(L2.web)}" target="_blank" rel="noopener">🌐 Web</a>` : ''}</div>` : ''}</div>
+      ${L2.web ? `<a class="btn" href="${esc(L2.web)}" target="_blank" rel="noopener">🌐 Web</a>` : ''}</div>` : ''}`}</div>
+    ${L2.sucursales.length > 1 ? `<div class="bloque"><h3>Sucursales</h3>${L2.sucursales.map(s => { const u = linkMaps({ ...s, lugar: L2.nombre }); return `<div class="grupo-fila"><span class="nota chica ${claseNota(s.puntaje)}">${fmtNota(s.puntaje)}</span>
+      <div style="flex:1;min-width:0"><b>${esc(s.titulo)}</b> · ${s.items.length} ${s.items.length === 1 ? (enAmigos() ? 'reseña' : 'comida') : (enAmigos() ? 'reseñas' : 'comidas')}
+      ${s.direccion ? `<div class="small muted">${esc(s.direccion)}</div>` : ''}</div>
+      ${u ? `<a class="btn chico" href="${esc(u)}" target="_blank" rel="noopener">🗺️</a>` : ''}</div>`; }).join('')}</div>` : ''}
     <div class="lista">${[...L2.items].sort((a, b) => (b.puntaje ?? -1) - (a.puntaje ?? -1)).map(i => esMio(i) && !enAmigos() ? tarjeta(i) : tarjetaResena(i)).join('')}</div>
-    <div class="btns" style="margin-top:12px"><button class="btn" data-acc="otra" data-id="${esc(L2.items[0].id)}">➕ Otra comida acá</button></div>`);
+    <div class="btns" style="margin-top:12px"><button class="btn" data-acc="otra" data-id="${esc(L2.items[0].id)}">➕ Otra vez acá</button></div>`);
   hidratarFotos($('hoja-in'));
 }
 
@@ -574,7 +639,7 @@ const chipsUna = (grupo, opciones, valor) => `<div class="chips" data-grupo="${g
 
 function nuevoItem(base) {
   const d = base?.datos || {};
-  const lugarDatos = base ? { lugar: d.lugar, direccion: d.direccion, barrio: d.barrio, lat: d.lat, lng: d.lng, maps_url: d.maps_url, cocina: d.cocina } : {};
+  const lugarDatos = base ? { lugar: d.lugar, sucursal: d.sucursal, web: d.web, place_id: d.place_id, direccion: d.direccion, barrio: d.barrio, lat: d.lat, lng: d.lng, maps_url: d.maps_url, cocina: d.cocina } : {};
   return { id: uid(), seccion: 'comidas', titulo: '', puntaje: null, fecha: hoyISO(), fotos: [], notas: '', etiquetas: [],
     datos: { moneda: 'ARS', personas: 1, modalidad: 'lugar', ...lugarDatos } };
 }
@@ -582,6 +647,10 @@ function nuevoItem(base) {
 function abrirForm(it, esNuevo) {
   F = { it: structuredClone(it), esNuevo, nuevas: [], quitadas: [], geoRes: [] };
   if (NUBE && !F.it.ver) F.it.ver = esNuevo ? verDefecto() : 'yo';
+  // Si alguien de la salida ya cargó la cuenta, viene completa
+  const c = F.it.grupo && F.it.grupo !== F.it.id ? cuentaDeSalida(F.it.grupo, F.it.id) : null;
+  if (c && F.it.datos.precio == null) Object.assign(F.it.datos, { precio: c.precio, personas: c.personas, moneda: c.moneda });
+  F.cuentaDe = c && c.de && c.de !== USER?.id ? c.de : null;
   iaReiniciar();
   dibujarForm();
 }
@@ -756,7 +825,7 @@ function aplicarIA(r) {
   if (r.fecha && /^\d{4}-\d{2}-\d{2}$/.test(r.fecha)) poner(it, 'fecha', r.fecha);
   if (r.etiquetas?.length) { it.etiquetas = [...new Set([...(it.etiquetas || []), ...r.etiquetas])]; n++; }
   if (r.notas) { it.notas = it.notas ? it.notas + '\n' + r.notas : r.notas; n++; }
-  for (const k of ['lugar', 'cocina', 'precio', 'personas', 'moneda', 'modalidad', 'app', 'conviene', 'volveria', 'momento', 'porcion', 'espera', 'con_quien', 'direccion', 'barrio'])
+  for (const k of ['lugar', 'sucursal', 'cocina', 'precio', 'precio_plato', 'personas', 'moneda', 'modalidad', 'app', 'conviene', 'volveria', 'momento', 'porcion', 'espera', 'con_quien', 'direccion', 'barrio'])
     poner(d, k, r[k]);
   for (const k of ['precio_calidad', 'atencion', 'ambiente']) poner(d, k, nota10(r[k]));
   F.iaAmigos = [];
@@ -773,8 +842,13 @@ function copiarLugarPrevio(nombre) {
   const L2 = agruparLugares(itemsSeccion()).find(l => norm(l.nombre) === norm(nombre));
   if (!L2) return false;
   const d = F.it.datos;
-  for (const k of ['cocina', 'direccion', 'barrio', 'maps_url']) if (!d[k] && L2[k]) d[k] = L2[k];
-  if (d.lat == null && L2.lat != null) { d.lat = L2.lat; d.lng = L2.lng; }
+  if (!d.cocina && L2.cocina) d.cocina = L2.cocina;
+  // Con varias sucursales, solo si dijiste cuál
+  const s = L2.sucursales.length === 1 ? L2.sucursales[0] : L2.sucursales.find(x => d.sucursal && norm(x.nombre) === norm(d.sucursal));
+  if (!s) return true;
+  for (const k of ['direccion', 'barrio', 'maps_url']) if (!d[k] && s[k]) d[k] = s[k];
+  if (!d.sucursal && s.nombre) d.sucursal = s.nombre;
+  if (d.lat == null && s.lat != null) { d.lat = s.lat; d.lng = s.lng; }
   return true;
 }
 
@@ -818,7 +892,8 @@ function vincularAmigos(txt) {
 // Avisa a los amigos marcados (menos a los que ya tienen su reseña en esta salida)
 async function avisarA(it) {
   if (!NUBE) return [];
-  const ya = new Set(S.otros.filter(o => o.grupo === it.grupo).map(o => o.user_id));
+  const ya = new Set([...S.otros.filter(o => o.grupo === it.grupo).map(o => o.user_id),
+    ...S.items.filter(i => i.grupo === it.grupo && i.id !== it.id).flatMap(i => i.datos?.con || [])]);
   const para = (it.datos.con || []).filter(u => u !== USER.id && !ya.has(u));
   if (!para.length) return [];
   const { error } = await sb.from('compartidos').upsert(para.map(u => ({ item_id: it.id, para: u })), { onConflict: 'item_id,para', ignoreDuplicates: true });
@@ -854,8 +929,10 @@ function dibujarForm() {
     <div class="bloque"><h3>Qué comiste</h3>
       <label class="lbl" for="f-titulo">Plato</label>
       <input id="f-titulo" value="${esc(it.titulo)}" placeholder="Ej: Hamburguesa doble con cheddar" autocomplete="off">
-      <label class="lbl" for="f-lugar">Lugar</label>
-      <input id="f-lugar" value="${esc(d.lugar || '')}" placeholder="Nombre del lugar" list="dl-lugares" autocomplete="off">
+      <div class="fila2"><div><label class="lbl" for="f-lugar">Lugar</label>
+        <input id="f-lugar" value="${esc(d.lugar || '')}" placeholder="Ej: Sushi Club" list="dl-lugares" autocomplete="off"></div>
+        <div><label class="lbl" for="f-sucursal">Sucursal <span class="opc">(opcional)</span></label>
+        <input id="f-sucursal" value="${esc(d.sucursal || '')}" placeholder="Ej: Caballito" autocomplete="off"></div></div>
       <datalist id="dl-lugares">${lugaresPrevios.map(L2 => `<option value="${esc(L2.nombre)}">`).join('')}</datalist>
       <label class="lbl">Tipo de comida</label>
       <input id="f-cocina" value="${esc(d.cocina || '')}" placeholder="Tocá uno o escribí otro (ej: Wrap)" autocomplete="off">
@@ -870,10 +947,13 @@ function dibujarForm() {
     </div>
 
     <div class="bloque"><h3>Precio <span class="opc">(opcional)</span></h3>
+      <label class="lbl" for="f-plato">Mi plato</label>
+      <input id="f-plato" type="number" inputmode="decimal" min="0" value="${d.precio_plato ?? ''}" placeholder="Lo que salió lo tuyo">
       <div class="fila2">
-        <div><label class="lbl" for="f-precio">Cuánto pagaste</label><input id="f-precio" type="number" inputmode="decimal" min="0" value="${d.precio ?? ''}" placeholder="0"></div>
-        <div><label class="lbl" for="f-personas">Para cuántas personas</label><input id="f-personas" type="number" inputmode="numeric" min="1" value="${d.personas || 1}"></div>
+        <div><label class="lbl" for="f-precio">Cuenta total (con todo)</label><input id="f-precio" type="number" inputmode="decimal" min="0" value="${d.precio ?? ''}" placeholder="0"></div>
+        <div><label class="lbl" for="f-personas">Entre cuántos</label><input id="f-personas" type="number" inputmode="numeric" min="1" value="${d.personas || 1}"></div>
       </div>
+      <div class="small muted">${F.cuentaDe ? `👥 La cuenta la cargó ${esc(primerNombre(F.cuentaDe))}. Si está mal, corregila.` : 'Bebida, postre y propina incluidos. Es una sola por salida: al que vino con vos le aparece cargada.'}</div>
       <div class="fila2"><div><label class="lbl" for="f-moneda">Moneda</label>
         <select id="f-moneda">${['ARS', 'USD', 'EUR', 'BRL', 'CLP', 'UYU'].map(m => `<option ${d.moneda === m ? 'selected' : ''}>${m}</option>`).join('')}</select></div>
         <div><label class="lbl" for="f-fecha">Fecha</label><input id="f-fecha" type="date" value="${esc(it.fecha || '')}"></div></div>
@@ -937,6 +1017,8 @@ function leerForm() {
   d.lugar = $('f-lugar').value.trim();
   d.cocina = $('f-cocina').value.trim();
   d.precio = num($('f-precio').value);
+  d.precio_plato = num($('f-plato').value);
+  d.sucursal = $('f-sucursal').value.trim() || null;
   d.personas = Math.max(1, parseInt($('f-personas').value) || 1);
   d.moneda = $('f-moneda').value;
   it.fecha = $('f-fecha').value || null;
@@ -1100,7 +1182,11 @@ function leerExif(b, t) {
 function elegirGeo(i) {
   const r = F.geoRes[i]; if (!r) return;
   $('f-geo-res').innerHTML = '';
-  if (r.name) $('f-lugar').value = r.name;   // el nombre bien escrito de Maps reemplaza lo que tipeaste
+  if (r.name) {   // el nombre bien escrito de Maps reemplaza lo que tipeaste, separado en marca y sucursal
+    const { marca, sucursal } = separarMarca(r.name, F.geoRes.map(x => x.name));
+    $('f-lugar').value = marca;
+    $('f-sucursal').value = sucursal || (F.it.datos.sucursal && norm(F.it.datos.lugar) === norm(marca) ? $('f-sucursal').value : '');
+  }
   $('f-direccion').value = direccionDe(r.address) || r.display_name;
   $('f-barrio').value = barrioDe(r.address) || $('f-barrio').value;
   if (r.maps_url) $('f-maps').value = r.maps_url;
@@ -1387,6 +1473,7 @@ document.addEventListener('click', async e => {
     case 'borrar': borrarItem(ds.id); break;
     case 'compartir': elegirAmigos(ds.id); break;
     case 'compartir-ok': compartirCon(ds.id); break;
+    case 'otro-plato': otroPlato(ds.id); break;
     case 'pend': puntuarCompartido(+ds.c); break;
     case 'pend-no': if (confirm('¿Descartar esta comida compartida?')) responderCompartido(+ds.c, 'descartado'); break;
     case 'otra': { const it = S.items.find(i => i.id === ds.id) || S.otros.find(i => i.id === ds.id); cerrarHoja(); abrirForm(nuevoItem(it), true); break; }
@@ -1468,10 +1555,14 @@ document.addEventListener('change', async e => {
     if (!L2) return;
     const d = F.it.datos;
     if (!$('f-cocina').value && L2.cocina) $('f-cocina').value = L2.cocina;
-    if (!$('f-direccion').value && L2.direccion) $('f-direccion').value = L2.direccion;
-    if (!$('f-barrio').value && L2.barrio) $('f-barrio').value = L2.barrio;
-    if (!$('f-maps').value && L2.maps_url) $('f-maps').value = L2.maps_url;
-    if (d.lat == null && L2.lat != null) { d.lat = L2.lat; d.lng = L2.lng; actualizarUbicForm(); }
+    // Con varias sucursales no adivina cuál: buscala abajo o escribí la sucursal
+    const s = L2.sucursales.length === 1 ? L2.sucursales[0] : null;
+    if (!s) return;
+    if (!$('f-sucursal').value && s.nombre) $('f-sucursal').value = s.nombre;
+    if (!$('f-direccion').value && s.direccion) $('f-direccion').value = s.direccion;
+    if (!$('f-barrio').value && s.barrio) $('f-barrio').value = s.barrio;
+    if (!$('f-maps').value && s.maps_url) $('f-maps').value = s.maps_url;
+    if (d.lat == null && s.lat != null) { d.lat = s.lat; d.lng = s.lng; actualizarUbicForm(); }
   }
 });
 document.addEventListener('keydown', e => {
@@ -1531,7 +1622,7 @@ function descargar(nombre, texto, tipo) {
 }
 function exportarCSV() {
   const cols = [['Fecha', i => i.fecha], ['Plato', i => i.titulo], ['Lugar', i => i.datos.lugar], ['Tipo', i => i.datos.cocina],
-    ['Puntaje', i => i.puntaje], ['Precio/calidad', i => i.datos.precio_calidad], ['Precio', i => i.datos.precio], ['Moneda', i => i.datos.moneda],
+    ['Puntaje', i => i.puntaje], ['Precio/calidad', i => i.datos.precio_calidad], ['Plato $', i => i.datos.precio_plato], ['Cuenta', i => i.datos.precio], ['Moneda', i => i.datos.moneda],
     ['Personas', i => i.datos.personas], ['Cómo fue', i => txtDe(MODALIDADES, i.datos.modalidad)], ['App', i => i.datos.app],
     ['Conviene', i => txtDe(CONVIENE, i.datos.conviene)], ['Volvería', i => txtDe(VOLVERIA, i.datos.volveria)], ['Momento', i => i.datos.momento],
     ['Atención', i => i.datos.atencion], ['Ambiente', i => i.datos.ambiente], ['Porción', i => i.datos.porcion], ['Espera (min)', i => i.datos.espera],
@@ -1623,9 +1714,22 @@ function verSalida(g) {
     <div class="bloque"><h3>👥 Notas de todos</h3>${todos.map(filaResena).join('')}</div>
     ${(d.direccion || maps) ? `<div class="bloque"><h3>Ubicación</h3>${d.direccion ? `<div>${esc(d.direccion)}</div>` : ''}
       ${maps ? `<div class="btns" style="margin-top:10px"><a class="btn" href="${esc(maps)}" target="_blank" rel="noopener">🗺️ Ver en Maps</a></div>` : ''}</div>` : ''}
-    ${mia ? '' : `<div class="small muted" style="margin:4px 4px 10px">¿Fuiste vos también? Sumá tu reseña: se junta con las de los demás.</div>
+    ${mia ? `<div class="btns"><button class="btn" data-acc="otro-plato" data-id="${esc(mia.id)}">🍰 Otro plato en esta salida</button></div>` : `<div class="small muted" style="margin:4px 4px 10px">¿Fuiste vos también? Sumá tu reseña: se junta con las de los demás.</div>
       <div class="btns"><button class="btn primario" data-acc="sumar" data-g="${esc(g)}">➕ Sumar mi reseña</button></div>`}`);
   hidratarFotos($('hoja-in'));
+}
+
+// Otro plato (postre, otra cosa) en la misma salida: misma fecha, lugar y cuenta
+function otroPlato(id) {
+  const o = S.items.find(i => i.id === id); if (!o) return;
+  const d = o.datos || {};
+  const it = nuevoItem(o);
+  it.fecha = o.fecha || hoyISO(); it.grupo = o.grupo || o.id; it.ver = o.ver;
+  Object.assign(it.datos, { modalidad: d.modalidad || 'lugar', app: d.app || null, moneda: d.moneda || 'ARS', precio: d.precio ?? null, personas: d.personas || 1,
+    con: d.con, con_quien: d.con_quien, momento: d.momento });
+  cerrarHoja();
+  abrirForm(it, true);
+  toast('Otro plato de la misma salida: ya tiene la fecha, el lugar y la cuenta.', 3500);
 }
 
 // Sumarse a una salida de un amigo: tu propia reseña con el lugar, la fecha y las fotos

@@ -20,10 +20,12 @@ const E = (vals: string[]) => ({ type: ['string', 'null'], enum: [...vals, null]
 const PROPS: Record<string, unknown> = {
   plato: N('string'),
   lugar: N('string'),
+  sucursal: N('string'),
   cocina: N('string'),
   puntaje: N('number'),
   precio_calidad: N('number'),
   precio: N('number'),
+  precio_plato: N('number'),
   personas: N('integer'),
   moneda: E(['ARS', 'USD', 'EUR', 'BRL', 'CLP', 'UYU']),
   modalidad: E(['lugar', 'delivery', 'takeaway']),
@@ -57,7 +59,9 @@ Reglas:
 - lugar: nombre del local. Si coincide con uno de los "lugares ya cargados", usá exactamente esa escritura.
 - cocina: tipo de comida en una o dos palabras. Usá una de estas si encaja bien: Hamburguesa, Pizza, Parrilla, Pastas, Sushi, Empanadas, Milanesa, Café / Brunch, Helado, Mexicana, Árabe, Peruana, China, Sándwich, Postre, Vegetariana. Si no encaja, poné la que corresponda aunque no esté en la lista (ej: Wrap, Ensalada, Poke, Tacos).
 - Puntajes (puntaje, precio_calidad, atencion, ambiente) de 1 a 10, con medios puntos como máximo. "un 8 y medio" = 8.5. Si da una opinión clara sin número ("espectacular", "malísimo", "zafa"), podés traducirla a un puntaje aproximado solo para "puntaje"; para los otros, solo si hay número o una opinión muy explícita.
-- precio: el total que pagó, como número. "24 lucas" o "24 mil" = 24000; "una luca" = 1000. personas: entre cuántos se pagó ese total ("entre los dos" = 2). Moneda ARS salvo que diga otra (dólares = USD, reales = BRL, etc.).
+- lugar: el nombre de la marca/local SIN la sucursal ("Sushi Club", no "Sushi Club Caballito"). sucursal: solo si dice cuál ("el de Caballito", "el de Pedro Goyena" → "Caballito" / "Pedro Goyena"); si no, null.
+- precio_plato: lo que salió SOLO su plato, si lo dice aparte ("el sushi salió 30 lucas"). Si da un solo número y no aclara, va en precio.
+- precio: el total de la cuenta (con todo: bebidas, postre, propina), como número. "24 lucas" o "24 mil" = 24000; "una luca" = 1000. personas: entre cuántos se pagó ese total ("entre los dos" = 2). Moneda ARS salvo que diga otra (dólares = USD, reales = BRL, etc.).
 - modalidad: "delivery" si lo pidió para que se lo traigan: "pedimos en X", "pedí de X", "pedí a X", "pedí por Rappi/PedidosYa", "me llegó", "lo pedimos a casa". "lugar" si comió en el local: "fui/fuimos a X", "comí en X" (si está en el local y dice "me pedí un...", sigue siendo lugar). "takeaway" si lo fue a buscar o lo compró para llevar. app: por dónde pidió el delivery.
 - conviene: si dice que conviene ir al local, pedir delivery o que da igual.
 - volveria: si, quizas o no.
