@@ -217,7 +217,7 @@ function filtrados() {
   const ord = {
     puntaje: (a, b) => nulosAlFinal(a, b, i => i.puntaje, -1) || porFecha(a, b),
     pc: (a, b) => nulosAlFinal(a, b, i => i.datos?.precio_calidad, -1) || nulosAlFinal(a, b, i => i.puntaje, -1),
-    fecha: (a, b) => (b.creado || '').localeCompare(a.creado || '') || porFecha(a, b),   // lo último que cargaste, primero
+    fecha: porFecha,   // por el día en que fuiste; el mismo día, lo último cargado primero
     barato: (a, b) => nulosAlFinal(a, b, precioP, 1),
     caro: (a, b) => nulosAlFinal(a, b, precioP, -1),
     az: (a, b) => (a.titulo || '').localeCompare(b.titulo || '', 'es'),
