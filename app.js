@@ -929,6 +929,7 @@ function dibujarForm() {
     <div class="bloque"><h3>Qué comiste</h3>
       <label class="lbl" for="f-titulo">Plato</label>
       <input id="f-titulo" value="${esc(it.titulo)}" placeholder="Ej: Hamburguesa doble con cheddar" autocomplete="off">
+      ${chipsMismoPlato(it)}
       <div class="fila2"><div><label class="lbl" for="f-lugar">Lugar</label>
         <input id="f-lugar" value="${esc(d.lugar || '')}" placeholder="Ej: Sushi Club" list="dl-lugares" autocomplete="off"></div>
         <div><label class="lbl" for="f-sucursal">Sucursal <span class="opc">(opcional)</span></label>
@@ -1474,6 +1475,11 @@ document.addEventListener('click', async e => {
     case 'compartir': elegirAmigos(ds.id); break;
     case 'compartir-ok': compartirCon(ds.id); break;
     case 'otro-plato': otroPlato(ds.id); break;
+    case 'mismo-plato': {
+      $('f-titulo').value = ds.t;
+      t.parentElement.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c === t));
+      break;
+    }
     case 'pend': puntuarCompartido(+ds.c); break;
     case 'pend-no': if (confirm('¿Descartar esta comida compartida?')) responderCompartido(+ds.c, 'descartado'); break;
     case 'otra': { const it = S.items.find(i => i.id === ds.id) || S.otros.find(i => i.id === ds.id); cerrarHoja(); abrirForm(nuevoItem(it), true); break; }
@@ -1733,6 +1739,26 @@ function otroPlato(id) {
 }
 
 // Sumarse a una salida de un amigo: tu propia reseña con el lugar, la fecha y las fotos
+// Platos que cargaron los otros en esta salida (para tocar "lo mismo")
+function platosDeOtros(it) {
+  if (!it.grupo) return [];
+  const mios = new Set(deSalida(it.grupo).filter(x => esMio(x) && x.id !== it.id).map(x => norm(x.titulo)));
+  const vistos = new Set(), res = [];
+  for (const x of deSalida(it.grupo)) {
+    if (esMio(x) || !x.titulo) continue;
+    const k = norm(x.titulo);
+    if (vistos.has(k) || mios.has(k)) continue;
+    vistos.add(k); res.push(x.titulo);
+  }
+  return res;
+}
+function chipsMismoPlato(it) {
+  if (!F?.esNuevo) return '';
+  const ps = platosDeOtros(it); if (!ps.length) return '';
+  return `<div class="small muted" style="margin-top:8px">¿Comiste lo mismo? Tocá el plato:</div>
+    <div class="chips" style="margin-top:6px">${ps.map(t => `<button type="button" class="chip${norm(t) === norm(it.titulo) ? ' on' : ''}" data-acc="mismo-plato" data-t="${esc(t)}">${esc(t)}</button>`).join('')}</div>`;
+}
+
 function sumarResena(g) {
   const o = deSalida(g).find(x => !esMio(x)); if (!o) return;
   const d = o.datos || {};
@@ -1741,9 +1767,11 @@ function sumarResena(g) {
   it.fotos = [...(o.fotos || [])];
   it.grupo = o.grupo || o.id;
   Object.assign(it.datos, { modalidad: d.modalidad || 'lugar', app: d.app || null, moneda: d.moneda || 'ARS', con: [o.user_id] });
+  const ps = platosDeOtros(it);
+  if (ps.length === 1) it.titulo = ps[0];
   cerrarHoja();
   abrirForm(it, true);
-  toast(`Contá cómo te pareció a vos. Lo de ${primerNombre(o.user_id)} no se toca.`, 3500);
+  toast(`Poné tu nota (y cambiá el plato si comiste otra cosa). Lo de ${primerNombre(o.user_id)} no se toca.`, 3500);
 }
 
 // ---------- Invitar amigos ----------
